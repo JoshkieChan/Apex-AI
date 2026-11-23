@@ -119,3 +119,43 @@ def test_connect_timeout_is_not_sent() -> None:
         )
     assert caught.value.sent is False
     assert caught.value.confirmed is False
+
+
+def test_openai_audio_connect_failure_is_not_sent() -> None:
+    def raise_connect(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    adapter = OpenAIAdapter(
+        api_key="test-key",
+        model="gpt-test",
+        client=httpx.Client(transport=httpx.MockTransport(raise_connect)),
+        transcription=True,
+        transcription_model="whisper-1",
+        speech=True,
+        speech_model="tts-1",
+    )
+    with pytest.raises(ProviderError) as transcribed:
+        adapter.transcribe(b"audio", "audio/wav", 1)
+    assert transcribed.value.sent is False
+    assert transcribed.value.confirmed is False
+    with pytest.raises(ProviderError) as spoken:
+        adapter.synthesize("hello", 1)
+    assert spoken.value.sent is False
+    assert spoken.value.confirmed is False
+
+
+def test_openai_audio_read_timeout_stays_unconfirmed() -> None:
+    def raise_read(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("the response stalled")
+
+    adapter = OpenAIAdapter(
+        api_key="test-key",
+        model="gpt-test",
+        client=httpx.Client(transport=httpx.MockTransport(raise_read)),
+        transcription=True,
+        transcription_model="whisper-1",
+    )
+    with pytest.raises(ProviderError) as caught:
+        adapter.transcribe(b"audio", "audio/wav", 1)
+    assert caught.value.sent is True
+    assert caught.value.confirmed is False
