@@ -16,7 +16,7 @@ import httpx
 
 from apex.contracts.schemas import ModelRequest, ModelResponse, TokenUsage
 from apex.providers.errors import ProviderError
-from apex.providers.http import map_status, parse_json_object, post_json
+from apex.providers.http import classify_transport, map_status, parse_json_object, post_json
 from apex.providers.modalities import (
     ProviderCapabilities,
     ProviderText,
@@ -116,14 +116,8 @@ class OpenAIAdapter:
                 files={"file": (name, audio, media_type)},
                 timeout=timeout,
             )
-        except httpx.TimeoutException as exc:
-            raise ProviderError(
-                "timeout", "The model provider timed out.", sent=True, confirmed=False
-            ) from exc
         except httpx.HTTPError as exc:
-            raise ProviderError(
-                "unavailable", "The model provider was unavailable.", sent=True, confirmed=False
-            ) from exc
+            raise classify_transport(exc) from exc
         if response.status_code >= 400:
             raise map_status(response.status_code)
         try:
@@ -170,14 +164,8 @@ class OpenAIAdapter:
                 },
                 timeout=timeout,
             )
-        except httpx.TimeoutException as exc:
-            raise ProviderError(
-                "timeout", "The model provider timed out.", sent=True, confirmed=False
-            ) from exc
         except httpx.HTTPError as exc:
-            raise ProviderError(
-                "unavailable", "The model provider was unavailable.", sent=True, confirmed=False
-            ) from exc
+            raise classify_transport(exc) from exc
         if response.status_code >= 400:
             raise map_status(response.status_code)
         audio = response.content

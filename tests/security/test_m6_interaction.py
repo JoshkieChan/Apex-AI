@@ -30,6 +30,7 @@ from apex.persistence.models import (
     PermissionGrant,
 )
 from apex.persistence.session import create_db_engine
+from apex.providers.errors import ProviderError
 from apex.providers.mock import MockModelProvider
 from apex.providers.modalities import ProviderCapabilities, ProviderText, ProviderTurn
 
@@ -400,6 +401,112 @@ def test_memory_failure_before_dispatch_can_be_retried(
     )
     assert stored.status_code == 200, stored.text
     assert [item["request_text"] for item in stored.json()["interactions"]] == ["hello"]
+
+
+def test_audio_memory_failure_stays_retryable_without_transcription(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audio_id = _upload(client, _wav(), "context.wav")
+    provider: MockModelProvider = client.app.state.provider
+    transcripts: list[bytes] = []
+    original = provider.transcribe
+
+    def counting(audio: bytes, media_type: str, timeout: float) -> str:
+        transcripts.append(audio)
+        return original(audio, media_type, timeout)
+
+    provider.transcribe = counting  # type: ignore[method-assign]
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise DomainError("invalid_request", "The context could not be assembled.")
+
+    monkeypatch.setattr(MemoryStore, "assemble", broken)
+    failed = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={
+            "idempotency_key": "audio-context",
+            "project_key": "lab",
+            "parts": [{"kind": "audio", "media_id": audio_id}],
+        },
+    )
+    assert failed.status_code == 400
+    assert failed.json()["error"] == "invalid_request"
+    assert transcripts == []
+    monkeypatch.undo()
+    retried = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={
+            "idempotency_key": "audio-context",
+            "project_key": "lab",
+            "parts": [{"kind": "audio", "media_id": audio_id}],
+        },
+    )
+    assert retried.status_code == 200, retried.text
+    assert len(transcripts) == 1
+    provider.transcribe = original  # type: ignore[method-assign]
+
+
+def test_confirmed_failure_is_absent_from_later_history(client: TestClient) -> None:
+    opened = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={"parts": [{"kind": "text", "text": "first question"}]},
+    )
+    assert opened.status_code == 200, opened.text
+    conversation_id = opened.json()["conversation_id"]
+    provider: MockModelProvider = client.app.state.provider
+    original = provider.respond
+
+    def confirmed(turn: ProviderTurn) -> ProviderText:
+        provider.turns.append(turn)
+        raise ProviderError(
+            "invalid_output",
+            "The model rejected the turn.",
+            sent=True,
+            confirmed=True,
+        )
+
+    provider.respond = confirmed  # type: ignore[method-assign]
+    failed = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={
+            "conversation_id": conversation_id,
+            "idempotency_key": "confirmed-fail",
+            "parts": [{"kind": "text", "text": "please fail"}],
+        },
+    )
+    assert failed.status_code == 502
+    assert failed.json()["error"] == "invalid_output"
+    provider.respond = original  # type: ignore[method-assign]
+    repeated = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={
+            "conversation_id": conversation_id,
+            "idempotency_key": "confirmed-fail",
+            "parts": [{"kind": "text", "text": "please fail"}],
+        },
+    )
+    assert repeated.status_code == 502
+    assert repeated.json()["error"] == "invalid_output"
+    followed = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={
+            "conversation_id": conversation_id,
+            "parts": [{"kind": "text", "text": "second question"}],
+        },
+    )
+    assert followed.status_code == 200, followed.text
+    stored = client.get(f"/v1/conversations/{conversation_id}", headers=auth())
+    assert [item["request_text"] for item in stored.json()["interactions"]] == [
+        "first question",
+        "second question",
+    ]
+    assert "user:please fail" not in provider.turns[-1].history
 
 
 def test_sent_provider_failure_is_not_replayed(client: TestClient) -> None:
