@@ -109,7 +109,7 @@ class InteractionService:
             interactions=[
                 _stored_view(row).model_copy(update={"request_text": _request_text(row)})
                 for row in rows
-                if row.response_json is not None
+                if row.status == "completed" and row.response_json is not None
             ],
         )
 
@@ -215,12 +215,12 @@ class InteractionService:
         caps: ProviderCapabilities,
         now: datetime,
     ) -> tuple[InteractionView, Path | None]:
+        history = self._history(conversation.id, row.id)
+        memory_lines = self._memory_lines(actor, body)
         if any(part.kind == "audio" for part in body.parts):
             row.error_code = "dispatched"
             self._session.commit()
         parts, outputs = self._normalize_inputs(body, inputs)
-        history = self._history(conversation.id, row.id)
-        memory_lines = self._memory_lines(actor, body)
         turn = ProviderTurn(
             policy=_POLICY,
             history=tuple([*memory_lines, *history]),
