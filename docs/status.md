@@ -12,8 +12,8 @@ This file describes the code in the repository. It is not a roadmap disguised as
 - `POST /v1/dev/tokens` only when issuance is explicitly enabled, the peer is loopback (or the test client), and `X-Apex-Dev-Bootstrap` matches the configured value. Forwarding headers are ignored.
 - Default-deny grants with expiry and revocation. High-risk `allow` is evaluated as `require_approval`.
 - One-hop delegation that cannot widen a grant or carry control-plane permissions.
-- Execution-time comparison of a delegated payload's resource fields with the delegation scope. Direct calls do not gain that check. The scope is part of the operation hash.
-- Approval binding to a canonical SHA-256 operation hash, including capability version, schema hash, and delegation resource scope.
+- Execution-time comparison of a delegated payload's resource fields with the narrower of the delegation scope and the delegator's current grant scope. Direct calls do not gain that check. An empty intersection is a denial. That effective scope is part of the operation hash.
+- Approval binding to a canonical SHA-256 operation hash, including capability version, schema hash, and that effective resource scope.
 - Separation of duties, approval expiry, replay rejection, and schema-change rejection.
 - Lease compare-and-swap so a live lease is not taken by another worker. Horizontal scaling is unsupported: a worker that continues after lease expiry is not fenced. The supported deployment runs one worker.
 - Uncertain outcome for a non-idempotent call whose result is lost after a possible write. The persisted execution, not the exception code, decides the goal. A local `timed_out` exception, and a remote failure after the tool request was sent, do not mark that goal failed. A connection failure before the request is sent stays a definitive failure. The worker does not retry an uncertain write, and replan does not repeat it.

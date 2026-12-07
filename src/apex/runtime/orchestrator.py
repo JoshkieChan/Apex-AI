@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from apex.agents.roles import Coordinator, Planner, Specialist, Verifier
 from apex.authority.approvals import ApprovalService
 from apex.authority.engine import AuthorityEngine
-from apex.authority.scope import enforce_resource_scope
+from apex.authority.scope import enforce_resource_scope, narrower_resource_scope
 from apex.capabilities.registry import CapabilityRegistry
 from apex.clock import Clock, ensure_aware
 from apex.config import Settings
@@ -685,10 +685,10 @@ class Orchestrator:
         delegation = self.ctx.session.get(Delegation, task.delegation_id)
         if delegation is None:
             return ""
-        return delegation.resource_scope
+        return narrower_resource_scope(self.ctx.session, delegation, self.ctx.clock.now())
 
     def _enforce_scope(self, task: Task, step: PlanStep) -> None:
-        """Compare the planned payload with the delegation. Direct calls are unchanged."""
+        """Compare the planned payload with the narrower live scope. Direct calls are unchanged."""
         if not task.delegation_id:
             return
         delegation = self.ctx.session.get(Delegation, task.delegation_id)
@@ -706,7 +706,7 @@ class Orchestrator:
         spec = self.ctx.registry.get(step.capability_id)
         fields = spec.resource_fields if spec is not None else ()
         enforce_resource_scope(
-            delegation.resource_scope,
+            narrower_resource_scope(self.ctx.session, delegation, now),
             dict(step.input_payload or {}),
             fields,
         )
