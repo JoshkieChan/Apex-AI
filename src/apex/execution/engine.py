@@ -181,8 +181,6 @@ class ExecutionEngine:
                 return winner
             raise AdvanceYield() from exc
 
-        record.outcome_certainty = "possibly_sent"
-        self._session.commit()
         from apex.connectors.project import bind_project, reset_project
         from apex.persistence.models import Task
 
@@ -193,6 +191,8 @@ class ExecutionEngine:
                 from apex.connectors.hydration import bind_execution_ceiling
 
                 bind_execution_ceiling(self._session, spec.id)
+                record.outcome_certainty = "possibly_sent"
+                self._session.commit()
                 raw = run_bounded(spec.adapter, payload, spec.timeout_seconds)
                 output = spec.output_model.model_validate(raw)
             except DomainError as exc:
