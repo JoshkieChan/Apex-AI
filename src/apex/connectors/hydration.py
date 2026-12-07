@@ -107,15 +107,18 @@ def bind_execution_ceiling(session: Session, capability_id: str) -> None:
     set_gate(connection.id, gate)
     if connection.kind != "device":
         return
-    from apex.connectors.reference import mark_device_paired, read_device, remember_device
+    from apex.connectors.reference import read_device, restore_device
     from apex.persistence.models import DeviceRecord
 
     device = session.scalar(select(DeviceRecord).where(DeviceRecord.connection_id == connection.id))
     if device is None or read_device(device.device_key) is not None:
         return
-    remember_device(device.device_key)
-    if device.pairing_state == "paired":
-        mark_device_paired(device.device_key)
+    paired = device.pairing_state == "paired"
+    restore_device(
+        device.device_key,
+        paired=paired,
+        available=paired and device.health == "ok" and connection.state == "active",
+    )
 
 
 def _mcp_usable(

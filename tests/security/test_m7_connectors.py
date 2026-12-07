@@ -19,6 +19,7 @@ from apex.capabilities.builtins import TextAnalyzeInput, TextAnalyzeOutput
 from apex.capabilities.registry import CapabilityRegistry, CapabilitySpec
 from apex.clock import FrozenClock
 from apex.connectors.catalog import API_ENDPOINT, DEVICE_ENDPOINT
+from apex.connectors.hydration import bind_execution_ceiling
 from apex.connectors.reference import (
     configure_device,
     fail_note_after_write,
@@ -26,6 +27,7 @@ from apex.connectors.reference import (
     read_device,
     read_item,
     read_note,
+    reset_reference,
     seed_item,
 )
 from apex.connectors.service import ConnectionService
@@ -33,7 +35,7 @@ from apex.contracts.schemas import RiskLevel
 from apex.coordination.graph import AgentRule, decompose, validate_graph
 from apex.errors import DomainError
 from apex.execution.engine import ExecutionEngine
-from apex.persistence.models import Execution, PermissionGrant, Principal
+from apex.persistence.models import DeviceRecord, Execution, PermissionGrant, Principal
 from apex.persistence.repository import executions_for_step, get_principal_by_key
 from apex.runtime_ids import new_id
 
@@ -405,6 +407,95 @@ def test_reauthorize_keeps_a_disconnected_device_degraded(
     )
     assert refreshed.status_code == 200
     assert refreshed.json()["state"] == "degraded"
+
+
+def test_restart_hydration_keeps_a_disconnected_device_unavailable(
+    client: TestClient, session: Session
+) -> None:
+    connection_id, pairing_code, device_id = _register(client, _device_body())
+    assert pairing_code is not None and device_id is not None
+    paired = client.post(
+        f"/v1/devices/{device_id}/pair",
+        headers=auth("dev-registrar"),
+        json={"pairing_code": pairing_code},
+    )
+    assert paired.status_code == 200
+    _authorize(client, connection_id, ["device.configure"])
+    accepted = _accept(client, connection_id, "configure", "medium", "device.configure")
+    _grant(session, "dev-user", "device.configure", "allow")
+    assert read_device("reference-device")["available"] is True
+    capability_id = str(accepted["capability_id"])
+
+    reset_reference()
+    assert read_device("reference-device") is None
+    session.expire_all()
+    bind_execution_ceiling(session, capability_id)
+    healthy = read_device("reference-device")
+    assert healthy is not None
+    assert healthy["paired"] is True
+    assert healthy["available"] is True
+    assert configure_device("reference-device", "east")["label"] == "east"
+
+    disconnected = client.post(
+        f"/v1/connections/{connection_id}/disconnect",
+        headers=auth("dev-registrar"),
+    )
+    assert disconnected.status_code == 200
+    assert disconnected.json()["state"] == "degraded"
+    session.expire_all()
+    stored = session.get(DeviceRecord, device_id)
+    assert stored is not None
+    assert stored.pairing_state == "paired"
+    assert stored.health == "unavailable"
+    assert read_device("reference-device")["available"] is False
+
+    reset_reference()
+    session.expire_all()
+    bind_execution_ceiling(session, capability_id)
+    restored = read_device("reference-device")
+    assert restored is not None
+    assert restored["paired"] is True
+    assert restored["available"] is False
+    bind_execution_ceiling(session, capability_id)
+    assert read_device("reference-device")["available"] is False
+
+    again = client.post(
+        f"/v1/connections/{connection_id}/authorize",
+        headers=auth("dev-registrar"),
+        json={"scopes": ["device.configure"]},
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["state"] == "degraded"
+    assert read_device("reference-device")["available"] is False
+    try:
+        configure_device("reference-device", "west")
+    except DomainError as exc:
+        assert exc.code == "device_unavailable"
+    else:
+        raise AssertionError("configure_device accepted a hydrated disconnected device")
+    labeled = client.post(
+        "/v1/tasks",
+        headers=auth(),
+        json={"request": "Set reference device label to west"},
+    )
+    assert labeled.status_code == 201, labeled.text
+    assert labeled.json()["status"] != "completed"
+    after_execution = read_device("reference-device")
+    assert after_execution is not None
+    assert after_execution["available"] is False
+    assert after_execution["label"] != "west"
+
+    repaired = client.post(
+        f"/v1/devices/{device_id}/pair",
+        headers=auth("dev-registrar"),
+        json={"pairing_code": pairing_code},
+    )
+    assert repaired.status_code == 200, repaired.text
+    assert repaired.json()["pairing_state"] == "paired"
+    assert read_device("reference-device")["available"] is True
+    current = client.get(f"/v1/connections/{connection_id}", headers=auth("dev-registrar"))
+    assert current.status_code == 200
+    assert current.json()["state"] == "active"
 
 
 def test_ceiling_bind_does_not_mark_an_unsent_execution(

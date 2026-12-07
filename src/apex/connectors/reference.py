@@ -85,6 +85,15 @@ def mark_device_paired(device_key: str) -> None:
     row["available"] = True
 
 
+def restore_device(device_key: str, *, paired: bool, available: bool) -> None:
+    """Rebuild process memory from the durable row. Pairing does not imply availability."""
+    if device_key not in _DEVICES:
+        remember_device(device_key)
+    row = _DEVICES[device_key]
+    row["paired"] = paired
+    row["available"] = paired and available
+
+
 def mark_device_unavailable(device_key: str) -> None:
     """The device is disconnected. Stored configuration is left in place."""
     row = _DEVICES.get(device_key)
