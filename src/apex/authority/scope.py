@@ -3,9 +3,50 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
+from sqlalchemy.orm import Session
+
+from apex.clock import ensure_aware
 from apex.errors import DomainError
+from apex.persistence.models import Delegation
+from apex.persistence.repository import get_grant
+
+
+def narrower_resource_scope(session: Session, delegation: Delegation, now: datetime) -> str:
+    """Return the narrower of the delegation scope and the delegator's current grant.
+
+    A missing, revoked, or expired grant leaves the delegation scope unchanged.
+    Authority still denies that case. An empty intersection of two live scopes
+    is a denial. When the grant does not remove any delegated resource, the
+    delegation scope string is preserved so an unchanged grant keeps the hash.
+    """
+    grant = get_grant(session, delegation.delegator_principal_id, delegation.permission_key)
+    if (
+        grant is None
+        or grant.revoked_at is not None
+        or (grant.expires_at is not None and ensure_aware(grant.expires_at) <= now)
+    ):
+        return delegation.resource_scope
+    grant_scope = grant.resource_scope or "*"
+    delegated = _parse(delegation.resource_scope)
+    granted = _parse(grant_scope)
+    if granted is None:
+        return delegation.resource_scope
+    if delegated is None:
+        return grant_scope
+    shared = delegated & granted
+    if not shared:
+        raise DomainError(
+            "scope_violation",
+            "The operation is outside the delegator's current scope.",
+        )
+    if shared == delegated:
+        return delegation.resource_scope
+    if shared == granted:
+        return grant_scope
+    return ",".join(sorted(shared))
 
 
 def scope_allows(parent: str, child: str) -> bool:

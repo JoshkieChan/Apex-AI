@@ -6,7 +6,7 @@ MCP is an interoperability mechanism. It is not the product. The client is the m
 
 ## What is stored
 
-`mcp_servers` records the server key, display name, transport (`inprocess`), trust status (`unreviewed`, `reviewed`, `revoked`), owner, and last validation time. Connection secrets are not columns.
+`mcp_servers` records the server key, display name, transport (`inprocess` for the fixture, `http` for a registered remote server), trust status (`unreviewed`, `reviewed`, `revoked`), owner, and last validation time. Connection secrets are not columns.
 
 `mcp_tools` records the discovered name, capability id, description, input schema, schema hash, and registration state (`discovered`, `registered`, `disabled`, `revoked`). `available` stays false until registration. Risk and permission are null until a registrar sets them.
 
@@ -25,10 +25,15 @@ Initial records are `alpha=open` and `beta=held`. Lookup reads that store. Updat
 
 Tool descriptions are stored as untrusted text. They do not set risk or permission.
 
+## Registered Streamable HTTP
+
+A remote server is registered with an explicit endpoint. `src/apex/mcp/remote.py` calls that endpoint through the MCP Python SDK's Streamable HTTP client. Apex supplies the HTTP client. The endpoint is checked again when the connection opens. Discovery does not register a capability or grant permission.
+
 ## What is not implemented
 
-- stdio, SSE, or remote MCP transports
-- servers other than `fixture`
+- stdio transport
+- SSE transport
+- paid or hosted MCP servers
 - automatic retry of a non-idempotent tool
 - exactly-once delivery
 

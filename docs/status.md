@@ -2,6 +2,12 @@
 
 This file describes the code in the repository. It is not a roadmap disguised as a feature list.
 
+## Current tree
+
+The sections below are point-in-time verification records. Each one keeps the schema revision, pull-request state, and milestone scope that were true for the commit it names. A sentence there that M6 had not started, or that the schema was `0006_reliability`, describes that record.
+
+The current tree includes M1 through the M8 release candidate. The version is `1.0.0rc1`. The schema revision is `0009_controls`. ADR 0013 accepts M5.2 for integration into `main`. M6, M7, and M8 are in this tree. That acceptance is not production readiness. The operator checklist in `docs/release/v1.0.md` remains open. Milestone scope is summarized in `docs/milestones.md`.
+
 ## Implemented
 
 - FastAPI process with liveness (`/health`, `/v1/health`) and readiness (`/ready`).
@@ -12,26 +18,29 @@ This file describes the code in the repository. It is not a roadmap disguised as
 - `POST /v1/dev/tokens` only when issuance is explicitly enabled, the peer is loopback (or the test client), and `X-Apex-Dev-Bootstrap` matches the configured value. Forwarding headers are ignored.
 - Default-deny grants with expiry and revocation. High-risk `allow` is evaluated as `require_approval`.
 - One-hop delegation that cannot widen a grant or carry control-plane permissions.
-- Execution-time comparison of a delegated payload's resource fields with the delegation scope. Direct calls do not gain that check. The scope is part of the operation hash.
-- Approval binding to a canonical SHA-256 operation hash, including capability version, schema hash, and delegation resource scope.
+- Execution-time comparison of a delegated payload's resource fields with the narrower of the delegation scope and the delegator's current grant scope. Direct calls do not gain that check. An empty intersection is a denial. That effective scope is part of the operation hash.
+- Approval binding to a canonical SHA-256 operation hash, including capability version, schema hash, and that effective resource scope.
 - Separation of duties, approval expiry, replay rejection, and schema-change rejection.
-- Lease compare-and-swap so a live lease is not taken by another worker.
-- Uncertain outcome for a non-idempotent call whose result is lost after a possible write. The worker does not retry it.
-- Authorized reconciliation of that outcome from fixture state (`possibly_sent`, `confirmed_success`, `confirmed_failure`, `inconclusive`, `not_sent`).
+- Lease compare-and-swap so a live lease is not taken by another worker. Horizontal scaling is unsupported: a worker that continues after lease expiry is not fenced. The supported deployment runs one worker.
+- Uncertain outcome for a non-idempotent call whose result is lost after a possible write. The persisted execution, not the exception code, decides the goal. A local `timed_out` exception, and a remote failure after the tool request was sent, do not mark that goal failed. A connection failure before the request is sent stays a definitive failure. The worker does not retry an uncertain write, and replan does not repeat it.
+- Authorized reconciliation of that outcome from fixture state (`possibly_sent`, `confirmed_success`, `confirmed_failure`, `inconclusive`, `not_sent`). A confirmed read sets `executions.status` to `succeeded` or `failed` in the same transaction as the task transition and does not call the adapter again. An owning goal subtask leaves `uncertain`, and the goal follows the coordinator finish rule, including `verification_missing` when the current revision has no passed verification. An inconclusive read changes neither the execution status nor the goal. A remote server with no independent read stays inconclusive. This is not exactly-once delivery.
 - In-process MCP fixture (`records_lookup`, `records_update`) discovered through the MCP SDK and executed only after explicit registration.
 - Remote Streamable HTTP MCP registration with endpoint checks, secret references, and execution through the same engine. A schema change marks the tool unavailable until it is registered again.
 - Independent verification of fixture reads and writes against the in-memory store.
 - Deterministic intent for the original utterances plus the two fixture utterances.
 - Mock provider plus optional OpenAI and Anthropic adapters behind one interface.
-- Alembic revisions `0001_initial` through `0006_reliability`.
+- Alembic revisions `0001_initial` through `0009_controls`.
 - One-shot migration command `python -m apex.persistence.migrate`. API processes do not migrate on startup.
-- Production `/ready` requires the Alembic revision `0006_reliability`, an active authenticator, and a usable secret provider when an external provider is required.
+- Production `/ready` requires the Alembic revision `0009_controls`, an active authenticator, and a usable secret provider when an external provider is required.
+- An operator with `operations.suspend` can hold new capability execution. Completed and uncertain rows stay as they are. The hold is not a grant and cannot be delegated.
+- Governed connections for the in-process MCP fixture, a reference inventory API, and a reference device. Discovery does not activate an operation. Execution still goes through `ExecutionEngine`. A2A is not implemented.
+- One interaction runtime for text, images, and uploaded or recorded audio. `POST /v1/interactions` normalizes those inputs, calls the configured model, and returns text plus an optional transcript and generated audio. Conversations are not governed memory. Raw media bytes stay in temporary files, not PostgreSQL. Image understanding, transcription, and speech are off unless the configured model is explicitly enabled. The mock provider is the deterministic fixture. Live OpenAI and Anthropic perception was not called.
 - Task events, executions, verifications, and one trusted task-scoped context record after a passed verification.
 - Governed memory with personal, project, task, and system scope. Versions, provenance, reliability, logical deletion, physical purge of expired deletions, deterministic retrieval, and a context budget. Model proposals stay inferred candidates. Memory does not grant authority. Purge tombstones do not store content. Derived context redaction, operational audit retention, and backup retention are separate and are documented in `docs/security/data-lifecycle.md`.
 - Development token issuance rejects proxy headers even from a loopback peer, including `Via`, `X-Original-URL`, `CF-Connecting-IP`, and `X-Forwarded-Server`.
 - Remote MCP connections use the pinned transport and an httpx client with `max_redirects` 0. That controls requests made with the client Apex passes to the SDK. It is not an operating-system guarantee about other sockets.
 - Secret providers are `env`, `file`, and `vault` KV v2. Production that requires an external provider refuses `env` and does not fall back to it. The Vault client is tested with a mock transport.
-- Coordinated goals for a fixed set of objectives. Logical agents are Coordinator, Planner, Researcher, Executor, and Verifier. A role is not a grant. Capability work uses `ExecutionEngine`. The worker claims a PostgreSQL lease on the goal and resumes `planned` and `running` goals without `POST /v1/goals/{id}/run`. Completed executions are not repeated. Uncertain work is not retried. A goal is `completed` only when the current plan revision has a passed verification. There is no A2A protocol. The supported deployment runs that worker beside the API. `APEX_DEFER_GOAL_EXECUTION` leaves a new goal for the worker instead of finishing it inside the request.
+- Coordinated goals for a fixed set of objectives. Logical agents are Coordinator, Planner, Researcher, Executor, and Verifier. A role is not a grant. Capability work uses `ExecutionEngine`. An executor export creates one pending approval bound to the capability id, operation hash, payload, and bindings, and leaves the subtask execution empty. Running that goal again does not create another approval or an execution. The requester receives `separation_of_duties` from `POST /v1/approvals/{id}/decision`. A different principal who can approve may accept it. A changed payload does not keep the approval. Rejection fails the goal and does not call the export adapter. Acceptance moves the goal from `awaiting_approval` to `running` and the approved subtask back to `pending` in the same transaction as the decision, then the coordinator runs the export through `ExecutionEngine` with that approval. A verifier subtask depends on the export. The goal becomes `completed` only when that current revision has a passed `goal_verifications` row. The parent task then reports outcome kind `executed`, which the approval decision route can return. `ready_after_approval_ids` does not return a task that belongs to a goal, so the worker does not resume it through the task orchestrator. `claim_goal` still accepts only `planned` and `running`. The worker claims a PostgreSQL lease on the goal and resumes `planned` and `running` goals without `POST /v1/goals/{id}/run`. Completed executions are not repeated. Uncertain work is not retried. A goal is `completed` only when the current plan revision has a passed verification. There is no A2A protocol. The supported deployment runs that worker beside the API. `APEX_DEFER_GOAL_EXECUTION` leaves a new goal for the worker instead of finishing it inside the request.
 - OpenID Connect discovery for one configured HTTPS issuer, or a pinned JWKS URL. The token cannot choose the issuer or the JWKS URL.
 
 ## Partial
@@ -43,7 +52,78 @@ This file describes the code in the repository. It is not a roadmap disguised as
 - OIDC discovery and JWKS fetches are implemented. Tests inject the documents. A live identity provider was not called.
 - The Vault KV v2 client is implemented and tested with a mock HTTP transport. A production Vault server is not provisioned here.
 - Reconciliation of fixture updates reads the in-process store. A remote server without that independent read stays inconclusive and returns a manual reconciliation path.
-- The supported deployment does not make the service production-ready. Live Vault, live OIDC, and erasure of backups or WAL are not included.
+- The supported deployment is one API process and one worker. That topology is the v1.0 release candidate. It is not a measured production SLA. Live Vault, live OIDC, and erasure of backups or WAL are not included.
+
+## M6 multimodal interaction
+
+M6 is implemented on branch `m6-multimodal`, stacked on the M5 head. It is a separate pull request into `master` and is not merged. The M5 closure section below records the repository before this work, including the sentence that M6 had not started.
+
+Text, PNG, JPEG, WebP, WAV, and MPEG-1 Layer III enter one interaction service. The mock provider transcribes, answers, and can return a short WAV. OpenAI and Anthropic perform those modalities only when the matching setting is enabled. Tests use the mock provider and `httpx.MockTransport`. Live OpenAI, Anthropic, Vault, and OIDC were not called. Browser recording is converted to mono WAV in `web/` before upload. WebM is not accepted by the API. Real-time duplex voice is not implemented. JPEG and WebP checks are container and dimension checks. PNG inflation is bounded by the declared dimensions.
+
+Schema revision is `0007_interaction`. Request-scoped media files are deleted when the turn finishes. Conversation retention is off unless `APEX_MEDIA_CONVERSATION_RETENTION` and `retain_media` are both set, and those files still expire. Model text is not written to governed memory. A disabled modality does not switch providers.
+
+Local verification ran in `python:3.12-slim` against a local copy of this tree. PostgreSQL 16 for pytest was Compose service `docker-postgres-1`. The run upgraded that database to `0007_interaction`.
+
+- `ruff check .` — all checks passed
+- `ruff format --check .` — 179 files already formatted
+- `mypy` — no issues in 104 source files
+- `pytest` with `APEX_POSTGRES_TEST_URL` set — 173 passed, 1 skipped, 0 failed
+
+The skipped test is `test_rendered_deploy_compose_requires_a_password_and_binds_loopback`, because that image has no Docker CLI. `python -m tests.integration.deployment_probe` then ran with Docker Compose 2.26.1 and the host daemon. It printed `deployment-ok` and exited 0. The probe used project `apex-m52` and volume `apex_m52_disposable`. It included the schema round trip to `0007_interaction`, a goal completed without `/run`, API and worker restarts, approval preservation, database outage, the production image, and a graceful worker stop. After cleanup, `docker-postgres-1` was still running, volume `docker_apex_pg_data` was still present, and its `alembic_version` was `0007_interaction`.
+
+The web client tests, type check, and production build passed: vitest 3 passed, `tsc --noEmit` passed, and Vite built the bundle. Browser recording was not executed. Live OpenAI, Anthropic, Vault, and OIDC were not called.
+
+The implementation commit is `c0bcefdde6e61c799a32bf96a41975aefef6c4f9` on `m6-multimodal`. That commit was pushed to `origin/m6-multimodal`. GitHub Actions run `42731104222` (push) and run `42731180351` (pull request) both completed with success for that commit. Quality, deployment, and frontend succeeded in each run. Those runs are https://github.com/JoshkieChan/Apex-AI/actions/runs/42731104222 and https://github.com/JoshkieChan/Apex-AI/actions/runs/42731180351.
+
+Pull request https://github.com/JoshkieChan/Apex-AI/pull/2 is open from `m6-multimodal` into `master` and has not been merged. Pull request https://github.com/JoshkieChan/Apex-AI/pull/1 remains open from `master` into `main` and has not been merged.
+
+A later pass keeps a pre-dispatch failure from sticking in `reserved`. The provider call is marked `dispatched` only when it is handed off. A context-assembly failure can be retried with the same key. A provider error that may already have been sent stays `outcome_uncertain` and is not sent again. One key and one payload produce one provider call. A different payload is `idempotency_conflict`. Completed turns include the user text and the assistant text, in that order, and another principal cannot read the conversation. The web client keeps the conversation id and reads it back. Conversation text is not governed memory. Local pytest on disposable database `apex_m6_suite` exited 0 with the rendered Compose test skipped in the image that has no Docker CLI. mypy reported no issues in 105 source files. The deployment probe printed `deployment-ok` with a password containing reserved URL characters. A received invalid model response is a confirmed failure and is not sent again. A connect or pool timeout before the request leaves is not sent, so the same key can retry and its request media stays in place. The web client sends one idempotency key and ignores a second submit while that turn is in flight. Vitest passed 6 tests, `tsc --noEmit` passed, and the Vite production build passed. Browser recording was not executed. Live OpenAI and Anthropic were not called. The development database remained `0009_controls`.
+
+An audio turn assembles memory before transcription. A context failure there stays retryable and does not call the provider. Transcription and speech use the same transport rule as chat: a connection failure or pool timeout is not sent, and a timeout after the request leaves stays unconfirmed. A conversation lists completed turns only. A confirmed provider failure stays bound to its idempotency key and is not shown as another user turn.
+
+## M7 connectors
+
+M7 records external systems as connections. The MCP fixture, the reference inventory, and the reference device are the working paths. A registrar accepts each operation. The caller still needs a grant, and a high-risk note still needs a different principal's approval. Connection scopes, project, expiry, and revocation are checked before the fixture changes. A payload project key cannot supply a missing task project, and a different payload project is `project_mismatch`. Schema drift disables the capability. The reference note is non-idempotent: a lost response after the write stays uncertain. The multi-system goal reads the inventory item and then sets the reference device label. Verification reads those stores. A2A is documented in `docs/decisions/0016-a2a-boundary.md` and is not implemented. OAuth is not implemented. No live third-party account was called.
+
+Schema revision is `0008_connectors`. Accepted connector operations are stored in PostgreSQL. The API and the worker install those operations from the database, and the worker does so again on each poll. Risk and permission come from the Apex catalog, not from the client. A server key is not reused across owners. Health evidence cannot reactivate a disconnected, disabled, or revoked connection. The device owner can rotate a lost pairing code; only the hash is stored. The deployment probe registers the reference inventory and device through the API, restarts the worker, and the worker executes and verifies the coordinated goal. A second worker restart still executes it. Revoking the connections prevents a deferred goal from completing. The probe printed `connector-worker` and `deployment-ok`. The development database remained `0009_controls`.
+
+Local verification ran in `python:3.12-slim` against a local copy of this tree. PostgreSQL 16 for pytest was Compose service `docker-postgres-1`. The run upgraded that database to `0008_connectors`.
+
+- `ruff check .` — all checks passed
+- `ruff format --check .` — 192 files already formatted
+- `mypy` — no issues in 112 source files
+- `pytest` with `APEX_POSTGRES_TEST_URL` set — 181 passed, 1 skipped, 0 failed
+
+The skipped test is `test_rendered_deploy_compose_requires_a_password_and_binds_loopback`, because that image has no Docker CLI. `python -m tests.integration.deployment_probe` then ran with Docker Compose 2.26.1 and the host daemon. It printed `deployment-ok` and exited 0. The probe used project `apex-m52` and volumes `apex_m52_disposable` and `apex_m52_keys`. It included the schema round trip to `0008_connectors`, a goal completed without `/run`, API and worker restarts, approval preservation, database outage, the production image, and a graceful worker stop. After cleanup, `docker-postgres-1` was still running, volume `docker_apex_pg_data` was still present, and its `alembic_version` was `0008_connectors`.
+
+No connector management interface was added, so the web client was not rebuilt for this change.
+
+The implementation commit is `c96afec0fb8371efcff2e9a943e47c01e1b1865f` on `m7-connectors`. That commit was pushed to `origin/m7-connectors`. GitHub Actions run `42735312091` (push) and run `42735376937` (pull request) both completed with success for that commit. Quality, deployment, and frontend succeeded in each run. Those runs are https://github.com/JoshkieChan/Apex-AI/actions/runs/42735312091 and https://github.com/JoshkieChan/Apex-AI/actions/runs/42735376937.
+
+Pull request https://github.com/JoshkieChan/Apex-AI/pull/3 is open from `m7-connectors` into `m6-multimodal` and has not been merged. Pull request https://github.com/JoshkieChan/Apex-AI/pull/2 remains open from `m6-multimodal` into `master` and has not been merged. Pull request https://github.com/JoshkieChan/Apex-AI/pull/1 remains open from `master` into `main` and has not been merged.
+
+## M8 release candidate
+
+M8 prepares Apex AI `1.0.0rc1` on branch `m8-release`, stacked on the M7 head. It is a separate pull request into `m7-connectors` and is not merged. It does not publish a GitHub release and it does not deploy to production. The release decision stays with the operator.
+
+Schema revision `0009_controls` adds `runtime_controls`. A missing row means new execution is open. An operator with `operations.suspend` sets the hold through `POST /v1/operations/execution`. That permission is not delegable and cannot be registered as an MCP tool. `ExecutionEngine` recognizes a completed, uncertain, or still-running attempt before it locks the hold row. The hold update uses that same lock. Once the hold commit returns, a new attempt is refused before an approval is consumed or an execution row is inserted. The locked read refreshes a gate object the session already loaded, including after that object was read in the same transaction and on the next subtask after a goal commit. The task fails with `execution_suspended`. Lifting the hold does not resume that task. `/health` reports `execution_suspended`. Production `/ready` requires Alembic `0009_controls`. Responses send `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`.
+
+Operator backup steps are in `docs/operations/backup.md`. Failure procedures are in `docs/operations/runbooks.md`. The evaluation method is in `docs/engineering/evaluation.md`. The capability matrix is in `docs/release/v1.0.md`. Decision `0017` records the hold. The supported deployment remains one API process and one worker. There is no measured production SLA, no application rate limit, and no claim of exactly-once external delivery. The API and the worker load accepted connector registrations from PostgreSQL. A disposable dump does not erase WAL, provider logs, or media files on an API host. Automated tests do not complete operator-owned production backup, production identity, the production secret provider, proxy or rate-limit configuration, live provider validation, production deployment approval, or publication of a GitHub release. The version remains `1.0.0rc1`.
+
+Local verification ran in `python:3.12-slim` against a local copy of this tree. PostgreSQL 16 for pytest was Compose service `docker-postgres-1`. That run left the database at `0009_controls`.
+
+- `ruff check .` — all checks passed
+- `ruff format --check .` — 204 files already formatted
+- `mypy` — no issues in 115 source files
+- `pytest` with `APEX_POSTGRES_TEST_URL` set — 184 passed, 1 skipped, 0 failed
+
+The skipped test is `test_rendered_deploy_compose_requires_a_password_and_binds_loopback`, because that image has no Docker CLI. `python -m tests.integration.deployment_probe` then ran with Docker Compose 2.26.1-4 and the host daemon. It printed `deployment-ok` and exited 0. The probe used project `apex-m52` and volumes `apex_m52_disposable` and `apex_m52_keys`. It included the schema round trip to `0009_controls`, a goal completed without `/run`, API and worker restarts, approval preservation, database outage, the production image, and a graceful worker stop. `python -m tests.integration.backup_restore` printed `backup-restore-ok` and exited 0. It used container `apex-m8-backup`, host port `127.0.0.1:55434`, and volume `apex_m8_backup`. A fresh database was upgraded to `0009_controls`, dumped in custom format, dropped, and restored. The restored control row and Alembic revision matched the dump. Cleanup removed only that container and volume. After both probes, `docker-postgres-1` was still running, volume `docker_apex_pg_data` was still present, and its `alembic_version` was `0009_controls`.
+
+No frontend files changed, so the web client was not rebuilt for this change. Live OpenAI, Anthropic, Vault, OIDC, and third-party accounts were not called.
+
+The release-candidate commit is `d6e83f3ed2c04a13fc8083d4c514fbfd61697ac9`. The backup probe then waits until PostgreSQL accepts a query, because `pg_isready` returned while the server was still restarting. That fix is `34675b680bb696b51afc946df94b00ab353e571a`. The local probe printed `backup-restore-ok` again after the fix. GitHub Actions run `42738674440` (push) and run `42738680081` (pull request) both completed with success for `34675b6`. Quality, deployment, and frontend succeeded in each run, and both deployment jobs passed backup restore. Those runs are https://github.com/JoshkieChan/Apex-AI/actions/runs/42738674440 and https://github.com/JoshkieChan/Apex-AI/actions/runs/42738680081.
+
+Pull request https://github.com/JoshkieChan/Apex-AI/pull/4 is open from `m8-release` into `m7-connectors` and has not been merged. Pull requests https://github.com/JoshkieChan/Apex-AI/pull/3, https://github.com/JoshkieChan/Apex-AI/pull/2, and https://github.com/JoshkieChan/Apex-AI/pull/1 remain open and have not been merged. No GitHub release was published.
 
 ## Deferred
 
@@ -51,10 +131,84 @@ This file describes the code in the repository. It is not a roadmap disguised as
 - Model-proposed goal graphs. Decomposition is a deterministic parser for the coordinated utterances only.
 - Exactly-once delivery to external systems
 - Embeddings and vector search
-- Multimodal, voice, mobile, and desktop clients
+- Real-time duplex voice, video understanding, mobile clients, and desktop clients
 - Distributed workers, Kubernetes, and external side effects beyond the in-memory fixture
 - Billing, admin dashboards, and autonomous self-improvement
 - Rewriting or expiring immutable database backups
+
+## Verification recorded for the M5.2 closure pass
+
+The closure commit is `a82fbbd99a73fe14ac5a5bebac1045645f98a3b6` on branch `master`. It keeps `0a0b5d9b7350fa4856854448ea1659835e04ade1` in its history. GitHub Actions run `42692150292` completed with success for that commit. Both the quality job and the deployment job succeeded. That run is https://github.com/JoshkieChan/Apex-AI/actions/runs/42692150292.
+
+The quality log reports `ruff check` passed, `ruff format --check` found 166 files already formatted, mypy found no issues in 98 source files, and pytest reported 158 passed. The deployment log printed `deployment-ok`. GitHub Actions has the Docker CLI, so the rendered Compose test ran there. A local run inside `python:3.12-slim` had skipped that one test because that image has no Docker CLI.
+
+Pull request https://github.com/JoshkieChan/Apex-AI/pull/1 is open from `master` into `main` and has not been merged. `origin/main` remains `d832cf111199a61a588b0b09b94478a323da3dec`. That verification did not include the later dispatch-certainty correction. The supported deployment remains one worker. Horizontal scaling is unsupported. Remote side effects are not exactly-once. An ambiguous non-idempotent remote write stays uncertain for manual reconciliation. Python does not cancel an in-flight adapter thread; process exit abandons it, and Docker SIGKILL after 25 seconds is the container backstop. Live Vault and live OIDC were not called.
+
+Local commands before that commit ran in `python:3.12-slim` against a local copy of this tree. PostgreSQL 16 for pytest was the existing Compose service on the host. No Alembic revision was added. Schema remains `0006_reliability`.
+
+- `ruff check .` — all checks passed
+- `ruff format --check .` — 166 files already formatted
+- `mypy` — no issues in 98 source files
+- `pytest` with `APEX_POSTGRES_TEST_URL` set — 157 passed, 1 skipped, 0 failed
+
+The skipped local test is `test_rendered_deploy_compose_requires_a_password_and_binds_loopback`, because that container image has no Docker CLI. The same test passed on the host in the previous remediation run and passed in Actions run `42692150292`.
+
+`python -m tests.integration.deployment_probe` printed `deployment-ok` and exited 0. It used Compose project `apex-m52` and volume `apex_m52_disposable`. It included schema downgrade and upgrade, worker restart without a second execution of a committed step, database outage, the production image, and `docker stop -t 25` of the acceptance worker. That stop exited 0 and logged the shutdown. After cleanup, `docker-postgres-1` was still running, volume `docker_apex_pg_data` was still present, and its `alembic_version` was `0006_reliability`.
+
+A remote non-idempotent `records_update` whose response is dropped after the request is sent stays `uncertain` with `possibly_sent`. A connection failure before that request stays `not_sent`. An idempotent `records_lookup` timeout stays a definitive failure. The process shutdown test sent SIGTERM to a real worker process while an adapter thread was blocked. The process exited 0. The replacement worker did not create a second execution. Python does not cancel that adapter thread. The process exit abandons it. Docker SIGKILL after the 25 second stop grace period remains the container backstop.
+
+Live Vault and live OIDC were not called.
+
+## Final M5 closure
+
+M5, M5.1, and M5.2 are implemented. Pull request https://github.com/JoshkieChan/Apex-AI/pull/1 stays open from `master` into `main` and has not been merged. `origin/main` remains `d832cf111199a61a588b0b09b94478a323da3dec` until that merge. The supported deployment is one worker. Horizontal scaling is unsupported. A non-idempotent remote write whose response is lost, rejected, or reported as a tool error after dispatch stays `uncertain` with `possibly_sent`. Apex does not replay it. It does not claim exactly-once delivery to an arbitrary remote system, and it has no independent readback for a server that is not the in-process fixture. A connection failure before the request stays `not_sent`. An idempotent lookup timeout or response rejection stays a definitive failure. Python does not cancel an in-flight adapter thread; process exit abandons it, and Docker SIGKILL after 25 seconds is the container backstop. Live Vault and live OIDC were not called. M6 is not started. A2A, embeddings, and rewriting backups or WAL stay deferred.
+
+The dispatch correction preserves the original `DomainError` after `tools/call`, including a nested `ExceptionGroup`. The integration fixture applies `records_update` before the response is dropped, oversized, returned as HTML, returned with unusable structured content, or returned with `isError`. `/run`, replan, worker recovery, reopening the goal, and reading the goal do not send a second write.
+
+Local verification of this correction ran in `python:3.12-slim` with `APEX_POSTGRES_TEST_URL` set to the existing Compose PostgreSQL service. No Alembic revision was added. Schema remains `0006_reliability`.
+
+- `ruff check .` — all checks passed
+- `ruff format --check .` — 166 files already formatted
+- `mypy` — no issues in 98 source files
+- `pytest` — 162 passed, 1 skipped, 0 failed
+
+The skipped test is `test_rendered_deploy_compose_requires_a_password_and_binds_loopback`, because that image has no Docker CLI. The same file, run in a container with Docker Compose v2.32.4 and the host Docker daemon, passed both tests. `python -m tests.integration.deployment_probe` printed `deployment-ok` and exited 0. It used Compose project `apex-m52` and volume `apex_m52_disposable`. After cleanup, `docker-postgres-1` was still running, volume `docker_apex_pg_data` was still present, and its `alembic_version` was `0006_reliability`.
+
+The closure commit is `1eda94877f95e51596460e8702e827f7cf979383` on `master`. GitHub Actions run `42724225582` (push) and run `42724231569` (pull request) both completed with success for that commit. Quality and deployment succeeded in each run. Those runs are https://github.com/JoshkieChan/Apex-AI/actions/runs/42724225582 and https://github.com/JoshkieChan/Apex-AI/actions/runs/42724231569.
+
+## Dispatch certainty and database credentials
+
+A connection reset, pool timeout, or session-close failure after `tools/call` has been handed to the network stays `possibly_sent`. The diagnostic code remains `capability_unavailable` or `endpoint_timeout`. The same failure before that handoff stays `not_sent`. An idempotent read is still a definitive failure. `/run`, replan, and worker recovery do not send the write again. This is not exactly-once delivery to an arbitrary remote system.
+
+API, worker, and migration processes build the database URL from `APEX_POSTGRES_HOST`, port, user, database, and password. The password is percent-encoded and is not logged. A host without a password fails closed. A password without a host is not a connection, so a Compose client can export the password for interpolation. An explicit `APEX_DATABASE_URL` is used when the host is absent. A `database_url` passed to the process wins even when it equals that environment value, and a missing discrete password does not reject it. When the host is set and the process did not pass a URL, the encoded host URL replaces the environment URL. The production image still starts without database settings and reports `/ready` 503.
+
+Local verification ran in `python:3.12-slim` against a copy of this tree. Pytest used a disposable database, `apex_m52_suite`, on the existing PostgreSQL 16 server. It did not migrate or downgrade the `apex` database.
+
+- `ruff check .` — all checks passed
+- `ruff format --check .` — passed
+- `mypy` — no issues in 99 source files
+- `pytest` with `APEX_POSTGRES_TEST_URL` pointed at `apex_m52_suite` — exited 0, with `test_rendered_deploy_compose_requires_a_password_and_binds_loopback` skipped because that image has no Docker CLI
+
+`python -m tests.integration.deployment_probe` printed `deployment-ok` and exited 0. The disposable password contained `@ : / % ? # & +`. Fresh migrations, API startup, worker startup, and database connectivity used the encoded password. The production worker received the password as its own environment variable, not inside a URL. The log scan passed. After cleanup, `docker-postgres-1` was still running, volume `docker_apex_pg_data` was still present, and its `alembic_version` remained `0009_controls` from later milestone work on that same server. This branch's schema is still `0006_reliability`. Live Vault, live OIDC, and a paid MCP server were not called. The code commit is `8626439e7660bf7bb9aa1d4d5389c051b27b4800`. Push run `43967504189` and pull request run `43967513811` both completed with success. Quality and deployment succeeded in each. Those runs are https://github.com/JoshkieChan/Apex-AI/actions/runs/43967504189 and https://github.com/JoshkieChan/Apex-AI/actions/runs/43967513811. Pull request https://github.com/JoshkieChan/Apex-AI/pull/1 stays open and unmerged.
+
+## Verification recorded for the M5.2 remediation
+
+The remediation commit is `0a0b5d9b7350fa4856854448ea1659835e04ade1` on branch `master`. GitHub Actions run `42683559257` completed with success for that commit. Both the quality job and the deployment job succeeded. That run is https://github.com/JoshkieChan/Apex-AI/actions/runs/42683559257.
+
+Local commands before that commit ran in `python:3.12-slim` against a local copy of this tree. PostgreSQL 16 for pytest was Compose service `docker-postgres-1` on `localhost:5432`. No Alembic revision was added. Schema remains `0006_reliability`.
+
+- `ruff check .` — all checks passed
+- `ruff format --check .` — 164 files already formatted
+- `mypy` — no issues in 98 source files
+- `pytest` with `APEX_POSTGRES_TEST_URL` set to the local PostgreSQL service — 150 passed, 1 skipped, 0 failed
+
+The skipped test is `test_rendered_deploy_compose_requires_a_password_and_binds_loopback`, because that container image has no Docker CLI. The same test, run on the host with `python -m pytest --noconftest tests/security/test_deployment_compose.py`, passed. Missing `APEX_POSTGRES_PASSWORD` makes `docker compose config` fail. With a dummy password the rendered API port is `host_ip: 127.0.0.1` and `published: "8000"`. PostgreSQL and worker health are not published. `APEX_DEV_AUTH_ENABLED` is false and `APEX_ENVIRONMENT` is production.
+
+`python -m tests.integration.deployment_probe` printed `deployment-ok` and exited 0. It used Compose project `apex-m52`, volume `apex_m52_disposable`, and image `apex-ai:m52`. The probe upgraded an empty database, downgraded to base, and upgraded again to `0006_reliability`. It completed a deferred goal without `/run`, restarted the API without replacing the worker, kept approval, cancellation, completion, and uncertainty in place, failed an exhausted goal, recovered after a worker kill without a second execution of the committed step, restarted the API and worker, and recovered from a database outage. The production image stayed fail-closed: development authentication did not start, and the acceptance worker stopped within its grace period. Container logs did not contain the key or the database password.
+
+After cleanup, `docker-postgres-1` was still running, volume `docker_apex_pg_data` was still present, and its `alembic_version` was `0006_reliability`.
+
+At that push, `origin/main` remained `d832cf111199a61a588b0b09b94478a323da3dec` and `master` was one commit ahead. The current branch state is in the final closure section above. The supported deployment is still one worker. Live Vault and live OIDC were not called.
 
 ## Verification recorded for M5.2
 
@@ -126,8 +280,8 @@ Commands were run in `python:3.12-slim` with a local copy of this tree, because 
 - `docker build -t apex-ai:dev -f infrastructure/docker/Dockerfile .` succeeded. The image sets `APEX_ENVIRONMENT=production`, `APEX_DEV_AUTH_ENABLED=false`, and `APEX_SEED_DEV_PRINCIPALS=false`. It does not apply migrations.
 - The running image returned `GET /health` 200 with `database: ok`, `environment: production`, and `auth_mode: unconfigured`. `GET /ready` returned 503 `not_ready`. `POST /v1/tasks` with only `X-Apex-Principal` returned 401 `development_auth_rejected`.
 
-GitHub Actions has not been run. Live OpenAI and Anthropic calls were not made.
+GitHub Actions was not run for that 2026-11-08 verification. Later sections record the Actions runs for the M5 closure. Live OpenAI and Anthropic calls were not made.
 
 ## Not production-ready
 
-Development token minting, the in-process fixture, a pinned PEM instead of JWKS, and a local Postgres password in Compose are for development. Do not put this service on an untrusted network. An empty production auth configuration stays alive and reports not ready.
+This note is the development-configuration boundary. Release readiness for `1.0.0rc1` is in the M8 section above. Development token minting, the in-process fixture, a pinned PEM instead of JWKS, and a local Postgres password in the development Compose file are for development. Do not put that configuration on an untrusted network. The production image refuses development signing. An empty production auth configuration stays alive and reports not ready.

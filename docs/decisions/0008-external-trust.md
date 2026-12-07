@@ -15,3 +15,7 @@ Migrations stay a one-shot command. API replicas do not run Alembic on startup. 
 ## Consequences
 
 Local tests can use an HTTP JWKS fixture and a local HTTPS MCP fixture. Production startup rejects those exceptions. A remote MCP server that Apex cannot read independently remains inconclusive after a lost response. That is intentional.
+
+## Current behavior
+
+OpenID Connect discovery reads one configured issuer. When a JWKS URL is configured, that URL is used and discovery is not. Production readiness requires Alembic revision `0009_controls`. This note previously named `0006_reliability`, which was the readiness revision when the sentence was added. A JWKS fetch connects only to the address that passed the destination check, keeps that name for TLS server name indication, and compares the address again after the response.

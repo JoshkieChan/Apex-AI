@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from apex.authority.engine import AuthorityEngine
-from apex.authority.scope import enforce_resource_scope
+from apex.authority.scope import enforce_resource_scope, narrower_resource_scope
 from apex.capabilities.registry import CapabilityRegistry
 from apex.clock import SystemClock, ensure_aware
 from apex.contracts.schemas import ApprovalStatus, Decision, ExecutionStatus
@@ -18,6 +18,7 @@ from apex.errors import AdvanceYield, DomainError
 from apex.execution.limits import run_bounded
 from apex.execution.resolve import resolve_bindings
 from apex.logging_config import get_logger
+from apex.operations.controls import claim_execution_slot
 from apex.persistence.models import Approval, Delegation, Execution, PlanStep
 from apex.persistence.repository import executions_for_step, succeeded_execution
 from apex.runtime_ids import canonical_json, new_id
@@ -110,6 +111,17 @@ class ExecutionEngine:
             raise DomainError("approval_replayed", "This approval was already used.")
         if any(item.status == ExecutionStatus.running.value for item in prior):
             raise AdvanceYield()
+        if not claim_execution_slot(self._session):
+            logger.info(
+                "execution held task_id=%s capability_id=%s",
+                task_id,
+                spec.id,
+            )
+            raise DomainError(
+                "execution_suspended",
+                "New capability execution is suspended.",
+                dispatched=False,
+            )
         attempt = (max((item.attempt for item in prior), default=0)) + 1
         resolved = resolve_bindings(
             _object(step.input_payload),
@@ -181,27 +193,38 @@ class ExecutionEngine:
                 return winner
             raise AdvanceYield() from exc
 
-        record.outcome_certainty = "possibly_sent"
-        self._session.commit()
+        from apex.connectors.project import bind_project, reset_project
+        from apex.persistence.models import Task
+
+        task = self._session.get(Task, task_id)
+        project_token = bind_project(None if task is None else task.project_key)
         try:
-            raw = run_bounded(spec.adapter, payload, spec.timeout_seconds)
-            output = spec.output_model.model_validate(raw)
-        except DomainError as exc:
-            if exc.code == "outcome_uncertain":
-                self._finish_uncertain(record, exc)
-            else:
-                self._finish_failure(record, exc, idempotent=spec.idempotent)
-            raise
-        record.status = ExecutionStatus.succeeded.value
-        record.certainty = "definite"
-        record.outcome_certainty = "confirmed_success"
-        record.output_payload = output.model_dump()
-        record.finished_at = self._clock.now()
-        evidence = dict(record.evidence)
-        evidence["output_validated"] = True
-        record.evidence = evidence
-        self._session.commit()
-        return record
+            try:
+                from apex.connectors.hydration import bind_execution_ceiling
+
+                bind_execution_ceiling(self._session, spec.id)
+                record.outcome_certainty = "possibly_sent"
+                self._session.commit()
+                raw = run_bounded(spec.adapter, payload, spec.timeout_seconds)
+                output = spec.output_model.model_validate(raw)
+            except DomainError as exc:
+                if exc.code == "outcome_uncertain":
+                    self._finish_uncertain(record, exc)
+                else:
+                    self._finish_failure(record, exc, idempotent=spec.idempotent)
+                raise
+            record.status = ExecutionStatus.succeeded.value
+            record.certainty = "definite"
+            record.outcome_certainty = "confirmed_success"
+            record.output_payload = output.model_dump()
+            record.finished_at = self._clock.now()
+            evidence = dict(record.evidence)
+            evidence["output_validated"] = True
+            record.evidence = evidence
+            self._session.commit()
+            return record
+        finally:
+            reset_project(project_token)
 
     def _enforce_delegation_scope(
         self,
@@ -222,7 +245,11 @@ class ExecutionEngine:
                 "permission_denied",
                 "The principal is not allowed to use this capability.",
             )
-        enforce_resource_scope(delegation.resource_scope, payload, resource_fields)
+        enforce_resource_scope(
+            narrower_resource_scope(self._session, delegation, now),
+            payload,
+            resource_fields,
+        )
 
     def _require_matching_approval(
         self,
@@ -294,13 +321,30 @@ class ExecutionEngine:
         self._session.commit()
 
     def _finish_failure(self, record: Execution, exc: DomainError, *, idempotent: bool) -> None:
-        if exc.code == "timed_out" and not idempotent:
+        if _ambiguous_dispatch(exc, idempotent=idempotent):
             record.status = ExecutionStatus.uncertain.value
             record.certainty = "uncertain"
             record.outcome_certainty = "possibly_sent"
             record.error_code = exc.code
             record.error_message = exc.message
             record.finished_at = self._clock.now()
+            evidence = dict(record.evidence or {})
+            evidence["raised_code"] = exc.code
+            evidence["outcome_certainty"] = "possibly_sent"
+            evidence["transport_phase"] = "dispatched"
+            record.evidence = evidence
+            self._session.commit()
+            return
+        if exc.dispatched is False:
+            record.status = ExecutionStatus.failed.value
+            record.outcome_certainty = "not_sent"
+            record.error_code = exc.code
+            record.error_message = exc.message
+            record.finished_at = self._clock.now()
+            evidence = dict(record.evidence or {})
+            evidence["raised_code"] = exc.code
+            evidence["transport_phase"] = "pre_dispatch"
+            record.evidence = evidence
             self._session.commit()
             return
         status = (
@@ -316,6 +360,42 @@ class ExecutionEngine:
         record.error_message = exc.message
         record.finished_at = self._clock.now()
         self._session.commit()
+
+
+def _ambiguous_dispatch(exc: DomainError, *, idempotent: bool) -> bool:
+    """A non-idempotent call is uncertain only when it may already have been sent.
+
+    A local adapter timeout has no transport phase, so it stays ambiguous.
+    A remote failure that records dispatched=False happened before the tool
+    request left the client and is a normal failure.
+    """
+    if idempotent or exc.dispatched is False:
+        return False
+    if exc.dispatched is True:
+        return True
+    return exc.code == "timed_out"
+
+
+def unresolved_external_outcome(execution: Execution | None) -> bool:
+    """True when the persisted row says an external side effect may have happened.
+
+    A timeout code by itself is not enough. An idempotent timeout stays
+    `inconclusive`, and a failure before the operation is sent has no row or
+    stays `not_sent`.
+    """
+    if execution is None:
+        return False
+    if execution.status == ExecutionStatus.uncertain.value:
+        return True
+    return execution.outcome_certainty == "possibly_sent"
+
+
+def latest_execution_for_step(session: Session, plan_step_id: str) -> Execution | None:
+    """Return the newest persisted attempt for a plan step, if one exists."""
+    rows = executions_for_step(session, plan_step_id)
+    if not rows:
+        return None
+    return rows[-1]
 
 
 def _object(value: Any) -> dict[str, Any]:

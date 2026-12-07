@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from apex.agents.roles import Coordinator, Planner, Specialist, Verifier
 from apex.authority.approvals import ApprovalService
 from apex.authority.engine import AuthorityEngine
-from apex.authority.scope import enforce_resource_scope
+from apex.authority.scope import enforce_resource_scope, narrower_resource_scope
 from apex.capabilities.registry import CapabilityRegistry
 from apex.clock import Clock, ensure_aware
 from apex.config import Settings
@@ -28,13 +28,27 @@ from apex.contracts.schemas import (
     TaskView,
     VerificationStatus,
 )
+from apex.coordination.service import CoordinationService
 from apex.errors import AdvanceYield, DomainError
-from apex.execution.engine import ExecutionEngine
+from apex.execution.engine import (
+    ExecutionEngine,
+    latest_execution_for_step,
+    unresolved_external_outcome,
+)
 from apex.intent.engine import IntentEngine
 from apex.logging_config import get_logger
 from apex.memory.service import MemoryService
 from apex.observability import traced
-from apex.persistence.models import Approval, Delegation, Plan, PlanStep, Task, TaskEvent
+from apex.persistence.models import (
+    Approval,
+    Delegation,
+    Goal,
+    Plan,
+    PlanStep,
+    Principal,
+    Task,
+    TaskEvent,
+)
 from apex.persistence.repository import (
     approval_for_step_hash,
     find_task_by_idempotency,
@@ -222,6 +236,25 @@ class Orchestrator:
                 created_at=self.ctx.clock.now(),
             )
         )
+        goal = self.ctx.session.scalar(select(Goal).where(Goal.task_id == approval.task_id))
+        if goal is not None:
+            goal_id = goal.id
+            principal_id = goal.principal_id
+            approved = approval.status == ApprovalStatus.approved.value
+            coordinator = CoordinationService(
+                self.ctx.session,
+                self.ctx.settings,
+                self.ctx.registry,
+                self.ctx.clock,
+            )
+            coordinator.apply_approval_decision(goal_id, approval)
+            self.ctx.session.commit()
+            if approved:
+                actor = self.ctx.session.get(Principal, principal_id)
+                if actor is None:
+                    raise DomainError("not_found", "The goal was not found.")
+                coordinator.advance(goal_id, actor)
+            return task_view(self.ctx.session, self._require_task(approval.task_id))
         self.ctx.session.commit()
         self.advance(approval.task_id)
         return task_view(self.ctx.session, self._require_task(approval.task_id))
@@ -309,7 +342,11 @@ class Orchestrator:
             self.ctx.session.commit()
             return
         assembled = self.memory.assemble_for_task(task)
-        intent = self.intent_engine.interpret(task.request_text, memory=assembled)
+        intent = self.intent_engine.interpret(
+            task.request_text,
+            memory=assembled,
+            principal_id=task.principal_id,
+        )
         summary, ignored = self.coordinator.advise(
             task.request_text,
             set(intent.required_capabilities),
@@ -553,15 +590,24 @@ class Orchestrator:
                 capability_id=step.capability_id,
                 principal_id=task.principal_id,
             ):
-                execution = self.specialist.perform(
-                    task_id=task.id,
-                    principal_id=task.principal_id,
-                    step=step,
-                    approval=approval,
-                    prior_outputs=outputs,
-                    operation_hash=step.operation_hash,
-                    delegation_id=task.delegation_id,
-                )
+                try:
+                    execution = self.specialist.perform(
+                        task_id=task.id,
+                        principal_id=task.principal_id,
+                        step=step,
+                        approval=approval,
+                        prior_outputs=outputs,
+                        operation_hash=step.operation_hash,
+                        delegation_id=task.delegation_id,
+                    )
+                except DomainError as exc:
+                    persisted = latest_execution_for_step(self.ctx.session, step.id)
+                    if unresolved_external_outcome(persisted):
+                        raise DomainError(
+                            "outcome_uncertain",
+                            "The external outcome could not be confirmed.",
+                        ) from exc
+                    raise
             if execution.status == ExecutionStatus.uncertain.value:
                 raise DomainError(
                     "outcome_uncertain",
@@ -672,10 +718,10 @@ class Orchestrator:
         delegation = self.ctx.session.get(Delegation, task.delegation_id)
         if delegation is None:
             return ""
-        return delegation.resource_scope
+        return narrower_resource_scope(self.ctx.session, delegation, self.ctx.clock.now())
 
     def _enforce_scope(self, task: Task, step: PlanStep) -> None:
-        """Compare the planned payload with the delegation. Direct calls are unchanged."""
+        """Compare the planned payload with the narrower live scope. Direct calls are unchanged."""
         if not task.delegation_id:
             return
         delegation = self.ctx.session.get(Delegation, task.delegation_id)
@@ -693,7 +739,7 @@ class Orchestrator:
         spec = self.ctx.registry.get(step.capability_id)
         fields = spec.resource_fields if spec is not None else ()
         enforce_resource_scope(
-            delegation.resource_scope,
+            narrower_resource_scope(self.ctx.session, delegation, now),
             dict(step.input_payload or {}),
             fields,
         )
@@ -798,13 +844,19 @@ def _outcome_for(code: str) -> str:
 
 
 def ready_after_approval_ids(session: Session) -> list[str]:
-    """Tasks whose approvals are decided and that are waiting to resume."""
+    """Tasks whose approvals are decided and that are waiting to resume.
+
+    A task that belongs to a goal is omitted. The worker resumes goal work only
+    through a goal lease, and only while that goal is planned or running.
+    """
     pending = select(Approval.task_id).where(Approval.status == ApprovalStatus.pending.value)
+    goal_tasks = select(Goal.task_id)
     rows = session.scalars(
         select(Task.id).where(
             Task.status == TaskStatus.awaiting_approval.value,
             Task.lease_expires_at.is_(None),
             Task.id.notin_(pending),
+            Task.id.notin_(goal_tasks),
         )
     )
     return list(rows)

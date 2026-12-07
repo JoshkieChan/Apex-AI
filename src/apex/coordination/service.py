@@ -4,17 +4,26 @@ from __future__ import annotations
 
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from apex.authority.approvals import ApprovalService
 from apex.authority.engine import AuthorityEngine
 from apex.capabilities.registry import CapabilityRegistry
 from apex.clock import Clock
 from apex.config import Settings
-from apex.contracts.schemas import Decision, ExecutionStatus, PlanStepDraft, RiskLevel, TaskStatus
+from apex.contracts.schemas import (
+    ApprovalStatus,
+    Decision,
+    ExecutionStatus,
+    PlanStepDraft,
+    RiskLevel,
+    TaskStatus,
+)
 from apex.coordination.graph import (
     AgentRule,
     GraphNode,
@@ -24,7 +33,11 @@ from apex.coordination.graph import (
 from apex.coordination.leases import claim_goal, release_goal, repair_stale_subtasks
 from apex.coordination.registry import agent_rows
 from apex.errors import DomainError
-from apex.execution.engine import ExecutionEngine
+from apex.execution.engine import (
+    ExecutionEngine,
+    latest_execution_for_step,
+    unresolved_external_outcome,
+)
 from apex.memory.store import MemoryStore
 from apex.persistence.models import (
     AgentInvocation,
@@ -41,6 +54,7 @@ from apex.persistence.models import (
     Task,
     TaskEvent,
 )
+from apex.persistence.repository import approval_for_step_hash
 from apex.planning.hashes import hashes_for_steps, plan_hash
 from apex.runtime.transitions import transition
 from apex.runtime_ids import new_id
@@ -63,7 +77,22 @@ _GOAL_TRANSITIONS: dict[str, frozenset[str]] = {
     ),
     "awaiting_approval": frozenset({"running", "failed", "cancelled"}),
     "failed": frozenset({"running"}),
+    # Reconciliation is the exit. The worker still claims planned and running only.
+    "uncertain": frozenset({"awaiting_approval", "running", "completed", "partial", "failed"}),
 }
+
+
+@dataclass(frozen=True)
+class GoalRecovery:
+    """What one recovery pass did with one goal.
+
+    claimed is true only after this process acquired the lease. A discovered
+    goal whose lease belongs to someone else is not_claimed and claimed is false.
+    deferred means the lease was acquired and the goal is waiting, not finished.
+    """
+
+    outcome: str
+    claimed: bool
 
 
 class CoordinationService:
@@ -80,6 +109,7 @@ class CoordinationService:
         self._settings = settings
         self._registry = registry
         self._clock = clock
+        self.last_claim_acquired = False
 
     def submit(
         self,
@@ -148,6 +178,7 @@ class CoordinationService:
             self._settings.lease_seconds,
             self._settings.max_goal_recoveries,
         )
+        self.last_claim_acquired = claimed
         if not claimed:
             return self.view(goal_id, actor)
         # The claim is durable before any subtask runs. A crash after this commit
@@ -209,18 +240,74 @@ class CoordinationService:
         while path.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
 
-    def recover(self, goal_id: str) -> bool:
-        """Resume one goal for its owning principal. A lost claim does no work."""
+    def recover(self, goal_id: str) -> GoalRecovery:
+        """Resume one goal. The result names the outcome, not merely that a row changed."""
         goal = self._session.get(Goal, goal_id)
         if goal is None or goal.status not in {"planned", "running"}:
-            return False
+            return GoalRecovery("skipped", False)
         actor = self._session.get(Principal, goal.principal_id)
         if actor is None:
-            return False
-        before = (goal.status, goal.revision, goal.updated_at)
+            return GoalRecovery("failed", False)
+        self.last_claim_acquired = False
         self.advance(goal_id, actor)
         self._session.refresh(goal)
-        return (goal.status, goal.revision, goal.updated_at) != before
+        claimed = self.last_claim_acquired
+        if goal.status == "completed":
+            return GoalRecovery("succeeded", claimed)
+        if goal.status == "uncertain":
+            return GoalRecovery("uncertain", claimed)
+        if goal.status == "failed":
+            return GoalRecovery("failed", claimed)
+        if not claimed:
+            return GoalRecovery("not_claimed", False)
+        return GoalRecovery("deferred", True)
+
+    def apply_approval_decision(self, goal_id: str, approval: Approval) -> None:
+        """Move the goal with a recorded decision. The caller commits this transaction.
+
+        Approval returns the goal to running and the subtask to pending. Rejection
+        fails the goal. Neither path calls an adapter.
+        """
+        goal = self._session.get(Goal, goal_id)
+        if goal is None or goal.status != "awaiting_approval":
+            return
+        subtask = self._session.scalar(
+            select(GoalSubtask).where(
+                GoalSubtask.goal_id == goal.id,
+                GoalSubtask.plan_step_id == approval.plan_step_id,
+            )
+        )
+        task = self._task(goal)
+        now = self._clock.now()
+        if approval.status == ApprovalStatus.approved.value:
+            if subtask is not None and subtask.status == "awaiting_approval":
+                subtask.status = "pending"
+                subtask.error_code = None
+                subtask.updated_at = now
+            self._set_status(goal, "running")
+            goal.error_code = None
+            if TaskStatus(task.status) == TaskStatus.awaiting_approval:
+                transition(
+                    self._session,
+                    task,
+                    TaskStatus.executing,
+                    event_type="approval_satisfied",
+                    actor_id=goal.principal_id,
+                    payload={"goal_id": goal.id, "approval_id": approval.id},
+                    clock=self._clock,
+                )
+            return
+        if approval.status != ApprovalStatus.rejected.value:
+            return
+        if subtask is not None and subtask.status == "awaiting_approval":
+            subtask.status = "failed"
+            subtask.error_code = "approval_rejected"
+            subtask.updated_at = now
+        self._set_status(goal, "failed")
+        goal.error_code = "approval_rejected"
+        goal.result_payload = self._aggregate(self._subtasks(goal.id))
+        self._fail_task(task, "approval_rejected")
+        self._event(goal, "goal_failed", None, {"error_code": "approval_rejected"})
 
     def exhaust(self, goal_id: str) -> None:
         """Stop a goal that has used its recovery budget. It does not start work."""
@@ -239,6 +326,17 @@ class CoordinationService:
         goal = self._owned(goal_id, actor)
         rows = self._subtasks(goal.id)
         if any(row.status == "uncertain" or row.error_code == "outcome_uncertain" for row in rows):
+            raise DomainError(
+                "outcome_uncertain",
+                "An uncertain operation cannot be replanned or retried.",
+            )
+        if any(
+            unresolved_external_outcome(
+                latest_execution_for_step(self._session, row.plan_step_id or "")
+            )
+            for row in rows
+            if row.plan_step_id
+        ):
             raise DomainError(
                 "outcome_uncertain",
                 "An uncertain operation cannot be replanned or retried.",
@@ -421,12 +519,24 @@ class CoordinationService:
     def ensure_agents(self) -> None:
         """Insert built-in roles that are missing. Do not reactivate a disabled role."""
         now = self._clock.now()
-        existing = set(self._session.scalars(select(LogicalAgent.agent_key)).all())
+        stored = {row.agent_key: row for row in self._session.scalars(select(LogicalAgent)).all()}
         for row in agent_rows(now):
             key = str(row["agent_key"])
-            if key in existing:
+            current = stored.get(key)
+            if current is None:
+                self._session.add(LogicalAgent(id=new_id(), **row))
                 continue
-            self._session.add(LogicalAgent(id=new_id(), **row))
+            if current.status != "active":
+                continue
+            raw_permissions = row["allowed_permissions"]
+            wanted = (
+                [str(item) for item in raw_permissions] if isinstance(raw_permissions, list) else []
+            )
+            have = [str(item) for item in (current.allowed_permissions or [])]
+            merged = list(dict.fromkeys([*have, *[item for item in wanted if item not in have]]))
+            if merged != have:
+                current.allowed_permissions = merged
+                current.updated_at = now
         self._session.flush()
 
     def _run_one(self, goal: Goal, task: Task, actor: Principal, subtask: GoalSubtask) -> bool:
@@ -504,18 +614,43 @@ class CoordinationService:
             subtask.error_code = "permission_denied"
             self._event(goal, "authority_denied", actor, {"subtask": subtask.subtask_key})
             return True
-        if decision == Decision.require_approval:
-            self._close(invocation, "blocked", None, "approval_required")
-            subtask.status = "awaiting_approval"
-            subtask.error_code = "approval_required"
-            self._event(goal, "approval_required", actor, {"subtask": subtask.subtask_key})
-            return False
         step = self._session.get(PlanStep, subtask.plan_step_id or "")
         if step is None:
             self._close(invocation, "failed", None, "plan_invalid")
             subtask.status = "failed"
             subtask.error_code = "plan_invalid"
             return True
+        approval: Approval | None = None
+        if decision == Decision.require_approval:
+            approval = approval_for_step_hash(self._session, step.id, step.operation_hash)
+            if approval is None or approval.status == ApprovalStatus.pending.value:
+                if approval is None:
+                    ApprovalService(
+                        self._session,
+                        AuthorityEngine(self._session),
+                        self._settings.approval_ttl_hours,
+                    ).ensure_pending(
+                        task_id=task.id,
+                        plan_id=step.plan_id,
+                        step=step,
+                        requested_by=actor.id,
+                        now=self._clock.now(),
+                    )
+                self._close(invocation, "blocked", None, "approval_required")
+                subtask.status = "awaiting_approval"
+                subtask.error_code = "approval_required"
+                self._event(goal, "approval_required", actor, {"subtask": subtask.subtask_key})
+                return False
+            if approval.status != ApprovalStatus.approved.value:
+                code = (
+                    "approval_rejected"
+                    if approval.status == ApprovalStatus.rejected.value
+                    else "approval_required"
+                )
+                self._close(invocation, "failed", None, code)
+                subtask.status = "failed"
+                subtask.error_code = code
+                return True
         engine = ExecutionEngine(
             self._session,
             self._registry,
@@ -527,14 +662,24 @@ class CoordinationService:
                 task_id=task.id,
                 principal_id=actor.id,
                 step=step,
-                approval=None,
+                approval=approval,
                 prior_outputs={},
                 operation_hash=self._recomputed_hash(step, actor.id),
             )
         except DomainError as exc:
-            code = "outcome_uncertain" if exc.code == "outcome_uncertain" else exc.code
-            status = "uncertain" if code == "outcome_uncertain" else "failed"
-            self._close(invocation, status, None, code)
+            persisted = latest_execution_for_step(self._session, step.id)
+            if persisted is not None:
+                subtask.execution_id = persisted.id
+            uncertain = unresolved_external_outcome(persisted)
+            code = "outcome_uncertain" if uncertain else exc.code
+            status = "uncertain" if uncertain else "failed"
+            detail = {
+                "raised_code": exc.code,
+                "execution_status": None if persisted is None else persisted.status,
+                "outcome_certainty": None if persisted is None else persisted.outcome_certainty,
+                "execution_error_code": None if persisted is None else persisted.error_code,
+            }
+            self._close(invocation, status, detail, code)
             subtask.status = status
             subtask.error_code = code
             return True
@@ -713,7 +858,7 @@ class CoordinationService:
                 actor_id=goal.principal_id,
                 payload={"goal_id": goal.id},
                 clock=self._clock,
-                extra={"outcome_kind": "goal", "result_payload": goal.result_payload},
+                extra={"outcome_kind": "executed", "result_payload": goal.result_payload},
             )
         self._event(goal, "goal_completed", None, {})
 
