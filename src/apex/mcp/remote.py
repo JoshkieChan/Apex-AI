@@ -69,7 +69,14 @@ def invoke_remote_tool(
         )
         return _structured(result)
 
-    return _run(endpoint, credential_ref, settings, _call, resolver=resolver)
+    return _run(
+        endpoint,
+        credential_ref,
+        settings,
+        _call,
+        resolver=resolver,
+        timeout_seconds=timeout_seconds,
+    )
 
 
 def _run(
@@ -78,13 +85,22 @@ def _run(
     settings: Settings,
     operation: Any,
     resolver: Resolver | None = None,
+    timeout_seconds: float | None = None,
 ) -> Any:
     if not _SLOTS.acquire(blocking=False):
         raise DomainError("capability_unavailable", "The MCP connection limit has been reached.")
     dispatch = _ToolDispatch()
     try:
         return asyncio.run(
-            _session(endpoint, credential_ref, settings, operation, resolver, dispatch)
+            _session(
+                endpoint,
+                credential_ref,
+                settings,
+                operation,
+                resolver,
+                dispatch,
+                timeout_seconds,
+            )
         )
     except DomainError as exc:
         # The SDK reads the HTTP response on another task. A DomainError raised
@@ -160,6 +176,21 @@ def _transport_error(exc: Exception, *, sent: bool) -> DomainError:
     )
 
 
+def _client_timeout(settings: Settings, timeout_seconds: float | None) -> httpx2.Timeout:
+    """Keep the TCP handshake inside the capability budget.
+
+    The execution watchdog uses that same budget. A refusal that arrives after
+    the watchdog has fired is recorded as possibly sent, even though tools/call
+    never left the client. Connect uses half the budget, and at most the
+    configured MCP timeout, so a closed port stays a pre-dispatch failure.
+    """
+    limit = settings.mcp_timeout_seconds
+    if timeout_seconds is None:
+        return httpx2.Timeout(limit)
+    connect = min(limit, max(0.05, timeout_seconds / 2))
+    return httpx2.Timeout(limit, connect=connect)
+
+
 async def _session(
     endpoint: str,
     credential_ref: str | None,
@@ -167,6 +198,7 @@ async def _session(
     operation: Any,
     resolver: Resolver | None,
     dispatch: _ToolDispatch,
+    timeout_seconds: float | None = None,
 ) -> Any:
     url = validate_remote_url(
         endpoint,
@@ -183,7 +215,7 @@ async def _session(
     headers: dict[str, str] = {}
     if credential_ref:
         headers["Authorization"] = f"Bearer {resolve_configured_secret(credential_ref, settings)}"
-    timeout = httpx2.Timeout(settings.mcp_timeout_seconds)
+    timeout = _client_timeout(settings, timeout_seconds)
     transport = _PinnedTransport(
         host=host,
         port=port,

@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from apex.authority.engine import AuthorityEngine
-from apex.authority.scope import enforce_resource_scope
+from apex.authority.scope import enforce_resource_scope, narrower_resource_scope
 from apex.capabilities.registry import CapabilityRegistry
 from apex.clock import SystemClock, ensure_aware
 from apex.contracts.schemas import ApprovalStatus, Decision, ExecutionStatus
@@ -233,7 +233,11 @@ class ExecutionEngine:
                 "permission_denied",
                 "The principal is not allowed to use this capability.",
             )
-        enforce_resource_scope(delegation.resource_scope, payload, resource_fields)
+        enforce_resource_scope(
+            narrower_resource_scope(self._session, delegation, now),
+            payload,
+            resource_fields,
+        )
 
     def _require_matching_approval(
         self,

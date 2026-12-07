@@ -11,11 +11,19 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from apex.authority.approvals import ApprovalService
 from apex.authority.engine import AuthorityEngine
 from apex.capabilities.registry import CapabilityRegistry
 from apex.clock import Clock
 from apex.config import Settings
-from apex.contracts.schemas import Decision, ExecutionStatus, PlanStepDraft, RiskLevel, TaskStatus
+from apex.contracts.schemas import (
+    ApprovalStatus,
+    Decision,
+    ExecutionStatus,
+    PlanStepDraft,
+    RiskLevel,
+    TaskStatus,
+)
 from apex.coordination.graph import (
     AgentRule,
     GraphNode,
@@ -46,6 +54,7 @@ from apex.persistence.models import (
     Task,
     TaskEvent,
 )
+from apex.persistence.repository import approval_for_step_hash
 from apex.planning.hashes import hashes_for_steps, plan_hash
 from apex.runtime.transitions import transition
 from apex.runtime_ids import new_id
@@ -68,6 +77,8 @@ _GOAL_TRANSITIONS: dict[str, frozenset[str]] = {
     ),
     "awaiting_approval": frozenset({"running", "failed", "cancelled"}),
     "failed": frozenset({"running"}),
+    # Reconciliation is the exit. The worker still claims planned and running only.
+    "uncertain": frozenset({"awaiting_approval", "running", "completed", "partial", "failed"}),
 }
 
 
@@ -250,6 +261,53 @@ class CoordinationService:
         if not claimed:
             return GoalRecovery("not_claimed", False)
         return GoalRecovery("deferred", True)
+
+    def apply_approval_decision(self, goal_id: str, approval: Approval) -> None:
+        """Move the goal with a recorded decision. The caller commits this transaction.
+
+        Approval returns the goal to running and the subtask to pending. Rejection
+        fails the goal. Neither path calls an adapter.
+        """
+        goal = self._session.get(Goal, goal_id)
+        if goal is None or goal.status != "awaiting_approval":
+            return
+        subtask = self._session.scalar(
+            select(GoalSubtask).where(
+                GoalSubtask.goal_id == goal.id,
+                GoalSubtask.plan_step_id == approval.plan_step_id,
+            )
+        )
+        task = self._task(goal)
+        now = self._clock.now()
+        if approval.status == ApprovalStatus.approved.value:
+            if subtask is not None and subtask.status == "awaiting_approval":
+                subtask.status = "pending"
+                subtask.error_code = None
+                subtask.updated_at = now
+            self._set_status(goal, "running")
+            goal.error_code = None
+            if TaskStatus(task.status) == TaskStatus.awaiting_approval:
+                transition(
+                    self._session,
+                    task,
+                    TaskStatus.executing,
+                    event_type="approval_satisfied",
+                    actor_id=goal.principal_id,
+                    payload={"goal_id": goal.id, "approval_id": approval.id},
+                    clock=self._clock,
+                )
+            return
+        if approval.status != ApprovalStatus.rejected.value:
+            return
+        if subtask is not None and subtask.status == "awaiting_approval":
+            subtask.status = "failed"
+            subtask.error_code = "approval_rejected"
+            subtask.updated_at = now
+        self._set_status(goal, "failed")
+        goal.error_code = "approval_rejected"
+        goal.result_payload = self._aggregate(self._subtasks(goal.id))
+        self._fail_task(task, "approval_rejected")
+        self._event(goal, "goal_failed", None, {"error_code": "approval_rejected"})
 
     def exhaust(self, goal_id: str) -> None:
         """Stop a goal that has used its recovery budget. It does not start work."""
@@ -556,18 +614,43 @@ class CoordinationService:
             subtask.error_code = "permission_denied"
             self._event(goal, "authority_denied", actor, {"subtask": subtask.subtask_key})
             return True
-        if decision == Decision.require_approval:
-            self._close(invocation, "blocked", None, "approval_required")
-            subtask.status = "awaiting_approval"
-            subtask.error_code = "approval_required"
-            self._event(goal, "approval_required", actor, {"subtask": subtask.subtask_key})
-            return False
         step = self._session.get(PlanStep, subtask.plan_step_id or "")
         if step is None:
             self._close(invocation, "failed", None, "plan_invalid")
             subtask.status = "failed"
             subtask.error_code = "plan_invalid"
             return True
+        approval: Approval | None = None
+        if decision == Decision.require_approval:
+            approval = approval_for_step_hash(self._session, step.id, step.operation_hash)
+            if approval is None or approval.status == ApprovalStatus.pending.value:
+                if approval is None:
+                    ApprovalService(
+                        self._session,
+                        AuthorityEngine(self._session),
+                        self._settings.approval_ttl_hours,
+                    ).ensure_pending(
+                        task_id=task.id,
+                        plan_id=step.plan_id,
+                        step=step,
+                        requested_by=actor.id,
+                        now=self._clock.now(),
+                    )
+                self._close(invocation, "blocked", None, "approval_required")
+                subtask.status = "awaiting_approval"
+                subtask.error_code = "approval_required"
+                self._event(goal, "approval_required", actor, {"subtask": subtask.subtask_key})
+                return False
+            if approval.status != ApprovalStatus.approved.value:
+                code = (
+                    "approval_rejected"
+                    if approval.status == ApprovalStatus.rejected.value
+                    else "approval_required"
+                )
+                self._close(invocation, "failed", None, code)
+                subtask.status = "failed"
+                subtask.error_code = code
+                return True
         engine = ExecutionEngine(
             self._session,
             self._registry,
@@ -579,7 +662,7 @@ class CoordinationService:
                 task_id=task.id,
                 principal_id=actor.id,
                 step=step,
-                approval=None,
+                approval=approval,
                 prior_outputs={},
                 operation_hash=self._recomputed_hash(step, actor.id),
             )
@@ -775,7 +858,7 @@ class CoordinationService:
                 actor_id=goal.principal_id,
                 payload={"goal_id": goal.id},
                 clock=self._clock,
-                extra={"outcome_kind": "goal", "result_payload": goal.result_payload},
+                extra={"outcome_kind": "executed", "result_payload": goal.result_payload},
             )
         self._event(goal, "goal_completed", None, {})
 

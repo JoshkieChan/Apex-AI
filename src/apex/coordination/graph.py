@@ -96,10 +96,10 @@ def decompose(objective: str) -> tuple[list[GraphNode], bool]:
         return [first, crash, check], True
     forbidden = _FORBIDDEN.match(objective)
     if forbidden:
-        return [_export("researcher", forbidden.group("label"))], False
+        return _export("researcher", forbidden.group("label")), False
     export = _EXPORT.match(objective)
     if export:
-        return [_export("executor", export.group("label"))], False
+        return _export("executor", export.group("label")), False
     systems = _SYSTEMS.match(objective)
     if systems:
         return _reference_systems(systems.group("item"), systems.group("label")), False
@@ -225,8 +225,8 @@ def _reference_systems(item: str, label: str) -> list[GraphNode]:
     return [lookup, configure, check]
 
 
-def _export(agent: str, label: str) -> GraphNode:
-    return GraphNode(
+def _export(agent: str, label: str) -> list[GraphNode]:
+    export = GraphNode(
         key="s0",
         agent_key=agent,
         description="Export a record through the assigned agent.",
@@ -235,3 +235,13 @@ def _export(agent: str, label: str) -> GraphNode:
         depends_on=(),
         acceptance={"kind": "export_receipt"},
     )
+    verifier = GraphNode(
+        key="s1",
+        agent_key="verifier",
+        description="Recompute the export receipt from the authorized content.",
+        capability_id=None,
+        input_payload={},
+        depends_on=("s0",),
+        acceptance={"kind": "export_receipt", "sources": ["s0"]},
+    )
+    return [export, verifier]

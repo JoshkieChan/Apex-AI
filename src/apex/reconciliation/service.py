@@ -11,13 +11,17 @@ from typing import Any
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from apex.capabilities.registry import CapabilityRegistry
 from apex.clock import Clock
 from apex.config import Settings
-from apex.contracts.schemas import OutcomeKind, TaskStatus
+from apex.contracts.schemas import ExecutionStatus, OutcomeKind, TaskStatus
+from apex.coordination.service import CoordinationService
 from apex.errors import DomainError
 from apex.mcp.fixture import operation_landed, read_record
 from apex.persistence.models import (
     Execution,
+    Goal,
+    GoalSubtask,
     McpServerRecord,
     McpToolRecord,
     Principal,
@@ -113,7 +117,7 @@ class ReconciliationService:
                 created_at=now,
             )
         )
-        self._finish_task(task, after, evidence)
+        self._settle(execution, task, after, evidence)
         self._session.commit()
         return _view(execution, self._attempts(execution.id))
 
@@ -197,6 +201,44 @@ class ReconciliationService:
         if applied is None and observed_status != requested:
             return "confirmed_failure", evidence
         return _unverified("outcome_not_confirmed", **evidence)
+
+    def _settle(
+        self, execution: Execution, task: Task, certainty: str, evidence: dict[str, Any]
+    ) -> None:
+        """Persist the read and let the coordinator finish an owning goal.
+
+        The adapter is not called. An inconclusive read leaves the execution
+        status and the goal unchanged. The caller commits this unit of work.
+        """
+        if certainty == "inconclusive":
+            return
+        if certainty == "confirmed_success":
+            execution.status = ExecutionStatus.succeeded.value
+            execution.error_code = None
+            execution.error_message = None
+        elif certainty == "confirmed_failure":
+            execution.status = ExecutionStatus.failed.value
+        subtask = self._session.scalar(
+            select(GoalSubtask).where(GoalSubtask.execution_id == execution.id)
+        )
+        goal = self._session.get(Goal, subtask.goal_id) if subtask is not None else None
+        if subtask is None or goal is None or goal.task_id != task.id:
+            self._finish_task(task, certainty, evidence)
+            return
+        now = self._clock.now()
+        if certainty == "confirmed_success":
+            subtask.status = "completed"
+            subtask.error_code = None
+        elif certainty == "confirmed_failure":
+            subtask.status = "failed"
+            subtask.error_code = "confirmed_failure"
+        subtask.updated_at = now
+        CoordinationService(
+            self._session,
+            self._settings,
+            CapabilityRegistry(),
+            self._clock,
+        )._finish(goal, task)
 
     def _finish_task(self, task: Task, certainty: str, evidence: dict[str, Any]) -> None:
         if TaskStatus(task.status) != TaskStatus.uncertain:

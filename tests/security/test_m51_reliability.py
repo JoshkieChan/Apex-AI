@@ -37,6 +37,7 @@ from apex.persistence.models import (
     MemoryRevision,
     PlanStep,
 )
+from apex.runtime.orchestrator import ready_after_approval_ids
 from apex.runtime_ids import new_id
 from apex.secrets import FileSecretProvider, VaultSecretProvider
 from apex.verification.engine import assess_claim, verify_artifact, verify_execution
@@ -192,6 +193,43 @@ def test_uncertain_and_approval_goals_are_not_auto_resumed(client: TestClient) -
     stayed = client.get(f"/v1/goals/{waiting['id']}", headers=auth()).json()
     assert stayed["status"] == "awaiting_approval"
     assert all(row["execution_id"] is None for row in stayed["subtasks"])
+
+
+def test_worker_does_not_resume_a_goal_task_through_the_orchestrator(client: TestClient) -> None:
+    waiting = _goal(client, "Coordinate an export to finance-archive")
+    assert waiting["status"] == "awaiting_approval"
+    now = client.app.state.clock.now()
+    with client.app.state.session_factory() as session:
+        assert claim_goal(session, waiting["id"], "worker-a", now, 60, 3) is False
+        goal = session.get(Goal, waiting["id"])
+        assert goal is not None
+        for status in ("failed", "completed", "cancelled", "uncertain", "partial"):
+            goal.status = status
+            session.flush()
+            assert claim_goal(session, waiting["id"], "worker-a", now, 60, 3) is False
+        goal.status = "planned"
+        session.flush()
+        assert claim_goal(session, waiting["id"], "worker-a", now, 60, 3) is True
+        session.rollback()
+        goal = session.get(Goal, waiting["id"])
+        assert goal is not None
+        assert goal.status == "awaiting_approval"
+        goal.status = "running"
+        session.flush()
+        assert claim_goal(session, waiting["id"], "worker-b", now, 60, 3) is True
+        session.rollback()
+        assert waiting["task_id"] not in ready_after_approval_ids(session)
+        approval = session.scalar(select(Approval).where(Approval.task_id == waiting["task_id"]))
+        assert approval is not None
+        approval.status = "approved"
+        session.commit()
+        assert waiting["task_id"] not in ready_after_approval_ids(session)
+    before = _execution_count(client)
+    _recover(client)
+    stayed = client.get(f"/v1/goals/{waiting['id']}", headers=auth()).json()
+    assert stayed["status"] == "awaiting_approval"
+    assert all(row["execution_id"] is None for row in stayed["subtasks"])
+    assert _execution_count(client) == before
 
 
 def test_plan_revision_keeps_completed_work_and_drops_pending_approval(
