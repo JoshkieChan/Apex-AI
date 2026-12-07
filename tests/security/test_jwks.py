@@ -3,14 +3,22 @@
 from __future__ import annotations
 
 import json
+import socket
+import ssl
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
+import certifi
 import jwt
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from jwt.algorithms import RSAAlgorithm
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
@@ -19,7 +27,9 @@ from tests.support_auth import AUDIENCE, ISSUER, PRIVATE_PEM, PUBLIC_PEM
 
 from apex.api.app import create_app
 from apex.config import Settings
+from apex.errors import DomainError
 from apex.identity.tokens import AuthFailure, TokenAuthenticator, issue_dev_token
+from apex.netpolicy import fetch_bounded
 
 _KID = "fixture-key"
 
@@ -66,6 +76,53 @@ def _serve(body: bytes) -> tuple[_JwksServer, str]:
     thread.start()
     host, port = server.server_address[:2]
     return server, f"http://{host}:{port}/jwks"
+
+
+def _serve_tls(body: bytes, directory: Path) -> tuple[_JwksServer, int]:
+    server = _JwksServer(("127.0.0.1", 0), _handler_factory())
+    server.body = body
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certfile=directory / "cert.pem", keyfile=directory / "key.pem")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, int(server.server_address[1])
+
+
+def _write_cert(directory: Path, hostname: str) -> None:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hostname)])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(hostname)]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    (directory / "key.pem").write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    (directory / "cert.pem").write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+
+
+def _wait_until_listening(port: int) -> None:
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                return
+        except OSError:
+            time.sleep(0.02)
+    raise RuntimeError("The JWKS fixture did not start.")
 
 
 def _jwk(public_key: Any, kid: str) -> dict[str, Any]:
@@ -269,6 +326,70 @@ def test_private_address_and_production_do_not_fall_back(engine: Engine) -> None
         )
         with pytest.raises(AuthFailure):
             authenticator.validate(pem_token)
+    finally:
+        server.shutdown()
+
+
+def test_rebinding_lookup_does_not_return_the_checked_body(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The policy resolver reports a public address. A normal client lookup reports the local server.
+    checked = "1.2.3.4"
+    host = "jwks.example"
+    body = b'{"keys":[{"kid":"rebound"}]}'
+    _write_cert(tmp_path, host)
+    server, port = _serve_tls(body, tmp_path)
+    url = f"https://{host}:{port}/jwks"
+
+    def resolver(name: str, resolved_port: int) -> list[str]:
+        assert name == host
+        assert resolved_port == port
+        return [checked]
+
+    real_getaddrinfo = socket.getaddrinfo
+    real_create_connection = socket.create_connection
+
+    def getaddrinfo(
+        name: object, resolved_port: object, *args: object, **kwargs: object
+    ) -> list[tuple[Any, ...]]:
+        if name == host:
+            return [
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    socket.IPPROTO_TCP,
+                    "",
+                    ("127.0.0.1", resolved_port),
+                )
+            ]
+        return real_getaddrinfo(name, resolved_port, *args, **kwargs)  # type: ignore[arg-type]
+
+    def create_connection(address: tuple[object, ...], *args: object, **kwargs: object) -> Any:
+        if address[0] == checked:
+            raise ConnectionRefusedError(111, "The checked address refused the connection.")
+        return real_create_connection(address, *args, **kwargs)  # type: ignore[arg-type]
+
+    try:
+        _wait_until_listening(port)
+        monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+        monkeypatch.setattr(socket, "create_connection", create_connection)
+        monkeypatch.setattr(certifi, "where", lambda: str(tmp_path / "cert.pem"))
+        with pytest.raises(DomainError) as caught:
+            fetch_bounded(
+                url,
+                Settings(
+                    _env_file=None,
+                    environment="test",
+                    model_provider="mock",
+                    database_url="sqlite+pysqlite:///:memory:",
+                ),
+                allow_local_fixture=False,
+                timeout_seconds=2,
+                max_bytes=65536,
+                resolver=resolver,
+            )
+        assert caught.value.code == "endpoint_rejected"
+        assert server.requests == 0
     finally:
         server.shutdown()
 

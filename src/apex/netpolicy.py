@@ -77,6 +77,48 @@ def assert_safe_addresses(addresses: list[str], *, allow_loopback: bool) -> None
             raise DomainError("endpoint_rejected", "The endpoint address is not allowed.")
 
 
+class _PinnedTransport(httpx.BaseTransport):
+    """Connect only to the addresses validated for this request."""
+
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int,
+        addresses: list[str],
+        allow_loopback: bool,
+        resolver: Resolver | None,
+    ) -> None:
+        self._host = host
+        self._port = port
+        self._addresses = list(addresses)
+        self._allow_loopback = allow_loopback
+        self._resolver = resolver
+        self._inner = httpx.HTTPTransport(trust_env=False, retries=0)
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        requested = request.url.host
+        if requested not in {self._host, *self._addresses}:
+            raise DomainError("endpoint_rejected", "The endpoint redirected the request.")
+        current = resolve_host(self._host, self._port, self._resolver)
+        assert_safe_addresses(current, allow_loopback=self._allow_loopback)
+        if set(current) != set(self._addresses):
+            raise DomainError(
+                "endpoint_rejected", "The endpoint address changed during the request."
+            )
+        pinned = httpx.Request(
+            request.method,
+            request.url.copy_with(host=current[0]),
+            headers=request.headers,
+            content=request.read(),
+            extensions={**request.extensions, "sni_hostname": self._host},
+        )
+        return self._inner.handle_request(pinned)
+
+    def close(self) -> None:
+        self._inner.close()
+
+
 def fetch_bounded(
     url: str,
     settings: Settings,
@@ -86,7 +128,7 @@ def fetch_bounded(
     max_bytes: int,
     resolver: Resolver | None = None,
 ) -> bytes:
-    """GET a URL once. Redirects are rejected. The resolved address is checked again."""
+    """GET a URL once. The connection uses the checked address, then compares it again."""
     parts = urlsplit(
         validate_remote_url(
             url, settings, allow_local_fixture=allow_local_fixture, resolver=resolver
@@ -97,9 +139,19 @@ def fetch_bounded(
     before = resolve_host(host, port, resolver)
     local_ok = _local_exception(settings, allow_local_fixture=allow_local_fixture)
     assert_safe_addresses(before, allow_loopback=local_ok)
+    transport = _PinnedTransport(
+        host=host,
+        port=port,
+        addresses=before,
+        allow_loopback=local_ok,
+        resolver=resolver,
+    )
     try:
         with httpx.Client(
-            timeout=timeout_seconds, follow_redirects=False, trust_env=False
+            transport=transport,
+            timeout=timeout_seconds,
+            follow_redirects=False,
+            trust_env=False,
         ) as client:
             response = client.get(url)
     except httpx.TimeoutException as exc:
