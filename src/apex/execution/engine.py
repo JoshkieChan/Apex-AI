@@ -18,6 +18,7 @@ from apex.errors import AdvanceYield, DomainError
 from apex.execution.limits import run_bounded
 from apex.execution.resolve import resolve_bindings
 from apex.logging_config import get_logger
+from apex.operations.controls import claim_execution_slot
 from apex.persistence.models import Approval, Delegation, Execution, PlanStep
 from apex.persistence.repository import executions_for_step, succeeded_execution
 from apex.runtime_ids import canonical_json, new_id
@@ -110,6 +111,17 @@ class ExecutionEngine:
             raise DomainError("approval_replayed", "This approval was already used.")
         if any(item.status == ExecutionStatus.running.value for item in prior):
             raise AdvanceYield()
+        if not claim_execution_slot(self._session):
+            logger.info(
+                "execution held task_id=%s capability_id=%s",
+                task_id,
+                spec.id,
+            )
+            raise DomainError(
+                "execution_suspended",
+                "New capability execution is suspended.",
+                dispatched=False,
+            )
         attempt = (max((item.attempt for item in prior), default=0)) + 1
         resolved = resolve_bindings(
             _object(step.input_payload),
@@ -181,27 +193,38 @@ class ExecutionEngine:
                 return winner
             raise AdvanceYield() from exc
 
-        record.outcome_certainty = "possibly_sent"
-        self._session.commit()
+        from apex.connectors.project import bind_project, reset_project
+        from apex.persistence.models import Task
+
+        task = self._session.get(Task, task_id)
+        project_token = bind_project(None if task is None else task.project_key)
         try:
-            raw = run_bounded(spec.adapter, payload, spec.timeout_seconds)
-            output = spec.output_model.model_validate(raw)
-        except DomainError as exc:
-            if exc.code == "outcome_uncertain":
-                self._finish_uncertain(record, exc)
-            else:
-                self._finish_failure(record, exc, idempotent=spec.idempotent)
-            raise
-        record.status = ExecutionStatus.succeeded.value
-        record.certainty = "definite"
-        record.outcome_certainty = "confirmed_success"
-        record.output_payload = output.model_dump()
-        record.finished_at = self._clock.now()
-        evidence = dict(record.evidence)
-        evidence["output_validated"] = True
-        record.evidence = evidence
-        self._session.commit()
-        return record
+            try:
+                from apex.connectors.hydration import bind_execution_ceiling
+
+                bind_execution_ceiling(self._session, spec.id)
+                record.outcome_certainty = "possibly_sent"
+                self._session.commit()
+                raw = run_bounded(spec.adapter, payload, spec.timeout_seconds)
+                output = spec.output_model.model_validate(raw)
+            except DomainError as exc:
+                if exc.code == "outcome_uncertain":
+                    self._finish_uncertain(record, exc)
+                else:
+                    self._finish_failure(record, exc, idempotent=spec.idempotent)
+                raise
+            record.status = ExecutionStatus.succeeded.value
+            record.certainty = "definite"
+            record.outcome_certainty = "confirmed_success"
+            record.output_payload = output.model_dump()
+            record.finished_at = self._clock.now()
+            evidence = dict(record.evidence)
+            evidence["output_validated"] = True
+            record.evidence = evidence
+            self._session.commit()
+            return record
+        finally:
+            reset_project(project_token)
 
     def _enforce_delegation_scope(
         self,
