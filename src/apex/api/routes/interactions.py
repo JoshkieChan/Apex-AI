@@ -39,6 +39,7 @@ _STATUS = {
     "unavailable": 502,
     "invalid_output": 502,
     "unsupported": 422,
+    "media_cleanup_failed": 500,
 }
 
 

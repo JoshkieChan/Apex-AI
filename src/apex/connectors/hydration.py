@@ -107,12 +107,17 @@ def bind_execution_ceiling(session: Session, capability_id: str) -> None:
     set_gate(connection.id, gate)
     if connection.kind != "device":
         return
-    from apex.connectors.reference import read_device, restore_device
+    from apex.connectors.reference import restore_device
     from apex.persistence.models import DeviceRecord
 
     device = session.scalar(select(DeviceRecord).where(DeviceRecord.connection_id == connection.id))
-    if device is None or read_device(device.device_key) is not None:
+    if device is None:
         return
+    # The session's current rows win, including an uncommitted change already
+    # attached to this session. Expiring first would hide that change. A stale
+    # process-local row must not keep a device available after the database
+    # says it is disconnected, revoked, or unhealthy, and it must not keep a
+    # device unavailable after a committed re-pair.
     paired = device.pairing_state == "paired"
     restore_device(
         device.device_key,

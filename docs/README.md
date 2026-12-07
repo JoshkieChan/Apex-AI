@@ -6,7 +6,7 @@ Apex is a provider-independent intelligence and execution runtime. Start with th
 
 - [Milestones](milestones.md) — what M1 through M8 include, and what they do not
 - [Implementation status](status.md) — point-in-time verification records for the commits they name
-- [v1.0 release candidate](release/v1.0.md) — `1.0.0rc1`, the capability matrix, and the open operator checklist
+- [v1.0 release candidate](release/v1.0.md) — `1.0.0rc1`, the capability matrix, and the classified operator checklist
 - [Changelog](../CHANGELOG.md)
 
 ## Architecture

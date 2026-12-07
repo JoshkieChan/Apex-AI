@@ -8,6 +8,61 @@ The sections below are point-in-time verification records. Each one keeps the sc
 
 The current tree includes M1 through the M8 release candidate. The version is `1.0.0rc1`. The schema revision is `0009_controls`. ADR 0013 accepts M5.2 for integration into `main`. M6, M7, and M8 are in this tree. That acceptance is not production readiness. The operator checklist in `docs/release/v1.0.md` remains open. Milestone scope is summarized in `docs/milestones.md`.
 
+## Release hardening
+
+This pass fixes three defects in the integrated tree. It does not add a milestone, a schema revision, or a dependency. Version remains `1.0.0rc1`. Schema remains `0009_controls`.
+
+Local gates from this worktree, before the commit:
+
+- `uv run ruff check .` — all checks passed
+- `uv run ruff format --check .` — 215 files already formatted
+- `uv run python -m mypy` — no issues in 118 source files
+- `uv run pytest` — exit 0. 243 tests collected. The progress line shows 12 skips, which are the PostgreSQL tests (`APEX_POSTGRES_TEST_URL` was not set) and the Linux SIGTERM test. The rest passed. PostgreSQL was not used, so the development database `apex` was not migrated or downgraded.
+- `web/`: `npm test` — vitest 6 passed. `npm run typecheck` — passed. `npm run build` — passed.
+- `docker compose config -q` for `infrastructure/docker/compose.yaml` and `infrastructure/docker/compose.deploy.yml` — both exited 0. `APEX_POSTGRES_PASSWORD` was set only in that process and was not written to a file. `docker info` could not reach the Docker daemon, so this was config parsing, not a running stack. The disposable deployment probe and backup restore were not run.
+
+### Stale in-memory device state
+
+Root cause: `bind_execution_ceiling` restored a reference device only when the process had no in-memory row. After any row existed, later database changes to pairing, health, disconnect, revocation, or availability were ignored. The database is the authority.
+
+Reproduced: a paired device was forced unavailable in process memory while the session rows stayed paired, healthy, and active. The next configure task failed. The reverse, an in-memory available device whose session row was unhealthy or whose connection was revoked or degraded, could still disagree with the stored restriction.
+
+Change: every execution bind restores pairing and availability from the current session's device and connection rows. It does not expire those objects first, so an uncommitted change already on the session is what the bind sees. Availability is paired, health `ok`, and connection `active`. `mark_device_paired` is unchanged.
+
+Tests: `test_execution_ceiling_follows_persisted_device_state`. `test_restart_hydration_keeps_a_disconnected_device_unavailable` and `test_ceiling_bind_does_not_mark_an_unsent_execution` still pass. `possibly_sent` is still committed immediately before `run_bounded`.
+
+Limitation: process memory is still what the adapter reads. A bind that cannot see a commit from another session cannot invent that commit. Pairing is still not a grant.
+
+### Request media after a failed turn
+
+Root cause: a `DomainError` before `dispatched` abandoned the turn and left request files until TTL. The success path deleted them. A failure after handoff deleted them too, including when the outcome was uncertain.
+
+Reproduced: context assembly failed for an image with no idempotency key and `deleted_at` stayed unset. A provider failure after send set `deleted_at` on that request's file. Another principal's file was not the subject of either path.
+
+Change: a pre-dispatch failure with no idempotency key deletes that turn's loaded files after the failure row is committed. A key keeps the files so the same payload can be retried. `dispatched` and an unconfirmed send keep the files. A confirmed provider failure still deletes them. Cleanup uses the storage keys loaded for that principal. If unlink fails, the failure row stays, the API returns `media_cleanup_failed`, and the log records the interaction id and a count. The response does not include the exception text or the file bytes.
+
+Tests: `test_pre_dispatch_failure_deletes_unkeyed_request_media`, `test_pre_dispatch_cleanup_failure_stays_observable`, `test_uncertain_dispatch_keeps_request_media`, `test_audio_memory_failure_stays_retryable_without_transcription`, `test_unsent_provider_failure_keeps_media_for_the_same_key`.
+
+Limitation: a keyed pre-dispatch failure keeps its files until the retry ends or the TTL. Deleting them would make the same payload fail `not_found`, which the audio retry test forbids. Sweep can remove an orphan whose metadata is already deleted if unlink failed and the file is older than five minutes. This process still cannot erase a provider copy, a backup, or WAL.
+
+### Stuck reserved interaction
+
+Root cause: `_reserve` commits `error_code` `reserved` before media load and context assembly. `_replay` treated every `reserved` row as in progress, so a crash before `_abandon` or `dispatched` made the same key return `in_progress` with no age limit.
+
+Reproduced: a completed row was set back to `reserved` with `created_at` older than `APEX_LEASE_SECONDS`. The same key returned 409 `in_progress` and did not call the provider. A `dispatched` row did the same class of refusal as `outcome_uncertain`.
+
+Change: a `reserved` row younger than `APEX_LEASE_SECONDS` stays in progress. An older one can be reclaimed by the same principal and payload. The reclaim is a compare-and-swap on `error_code` and `created_at`. The winner moves `created_at` to the new attempt. `dispatched` and `in_progress` are not reclaimed. No column was added.
+
+Tests: `test_abandoned_reservation_can_be_retried`, `test_fresh_reservation_is_not_stolen`, `test_dispatched_reservation_is_not_replayed`, `test_expired_reservations_have_one_winner`, `test_in_progress_reservation_is_not_retried`, `test_concurrent_reservation_calls_the_provider_once`.
+
+Limitation: `created_at` is the current attempt epoch after a reclaim, not a separate lease column. A live pre-dispatch attempt that runs longer than `APEX_LEASE_SECONDS` can be reclaimed. The provider call itself is already `dispatched` and is not reclaimed. This is not exactly-once delivery.
+
+### Audit
+
+No additional critical or high-severity defect was changed in this pass. Identity remains a validated RS256 bearer token. Grants default to deny. Delegation uses the narrower of the delegation scope and the delegator's current grant, and execution checks it again. The requester cannot approve their own operation. The execution hold blocks a new attempt. Redaction still strips log fields outside the allowlist. `fetch_bounded` pins the address that already passed the network check and does not follow redirects. A model, planner, or agent role does not grant authority. Task recovery does not replay `possibly_sent` or an uncertain goal subtask. A remote server with no independent read stays inconclusive. Memory purge does not erase backups or WAL. The mock provider, in-process MCP fixture, reference inventory, and reference device are implemented. Live browser recording, duplex voice, video, A2A, and live OpenAI, Anthropic, Vault, and OIDC calls are not.
+
+The operator checklist in `docs/release/v1.0.md` is classified and remains open for external configuration, live drills, and owner approval. This pass did not publish a release, create a tag, or deploy.
+
 ## Implemented
 
 - FastAPI process with liveness (`/health`, `/v1/health`) and readiness (`/ready`).

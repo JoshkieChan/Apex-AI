@@ -14,6 +14,8 @@ Credentials are `env:`, `file:`, or `vault:` references. The reference API and d
 
 The reference inventory and reference device are in-process fixtures. They are the tested integration. A live third-party account is not required and was not called.
 
+A later defect fix keeps this decision. Before a device operation runs, the process restores that device's pairing and availability from the current session's device and connection rows. A stale in-memory row does not keep the device available after a persisted disconnect, revocation, or unhealthy state, and it does not keep the device unavailable after those rows say it is paired, healthy, and active. The adapter still does not open the database itself. Pairing is still not a grant.
+
 ## Consequences
 
 Schema revision `0008_connectors` adds `connections`, `connection_operations`, and `devices`. OAuth is not implemented because no current connector needs it. Adding a connector that needs OAuth requires authorization-code security, PKCE where applicable, and secret-provider storage. It must not be a generic token framework with no consumer.

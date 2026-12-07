@@ -2,7 +2,7 @@
 
 This page is the scope of the tree. Verification logs, including older schema revisions and older pull-request states, stay in [implementation status](status.md). Decisions stay in the [ADR index](decisions/README.md).
 
-Version `1.0.0rc1`. Schema `0009_controls`. M5.2 is accepted for integration into `main`. That acceptance is not production readiness. The [operator checklist](release/v1.0.md) remains open.
+Version `1.0.0rc1`. Schema `0009_controls`. M5.2 is accepted for integration into `main`. That acceptance is not production readiness. The [operator checklist](release/v1.0.md) remains open. Release hardening of this candidate is recorded in [implementation status](status.md). It is not another milestone.
 
 | Milestone | Scope in this tree |
 | --- | --- |

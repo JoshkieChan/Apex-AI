@@ -134,15 +134,18 @@ class InteractionService:
         unlink: list[Path] = []
         inputs: list[tuple[MediaObject | None, InspectedMedia | None]] = []
         try:
-            inputs = self._load_inputs(actor, body, now)
+            self._load_inputs(actor, body, now, inputs)
             view, generated = self._complete(actor, body, conversation, row, inputs, caps, now)
         except ProviderError as exc:
-            if exc.sent:
+            # A confirmed failure will not be read again. An unconfirmed send
+            # keeps the bytes: the outcome is unknown and the same key must
+            # not be treated as a clean deletion.
+            if exc.sent and exc.confirmed:
                 self._release_inputs(inputs, body, conversation, now, unlink)
             self._provider_exit(row, exc)
             self._session.commit()
-            if exc.sent:
-                self._unlink(unlink)
+            if exc.sent and exc.confirmed:
+                self._unlink(unlink, interaction_id=row.id)
             _log(row, body, "failed", _media_bytes(inputs))
             if exc.sent and not exc.confirmed:
                 raise DomainError(
@@ -155,31 +158,31 @@ class InteractionService:
             ) from exc
         except DomainError as exc:
             if row.error_code == "dispatched":
-                self._release_inputs(inputs, body, conversation, now, unlink)
                 row.response_json = None
                 self._session.commit()
-                self._unlink(unlink)
+                _log(row, body, "failed", _media_bytes(inputs))
                 raise DomainError(
                     "outcome_uncertain",
                     "The model request was sent and the outcome was not stored.",
                 ) from exc
-            self._abandon(row, exc.code)
-            self._session.commit()
-            _log(row, body, "failed", _media_bytes(inputs))
+            self._close_before_dispatch(
+                row, body, inputs, conversation, now, unlink, exc.code, cause=exc
+            )
             raise
-        except Exception:
+        except Exception as exc:
             if row.error_code == "dispatched":
-                self._release_inputs(inputs, body, conversation, now, unlink)
-            else:
-                self._abandon(row, "failed")
-            self._session.commit()
-            self._unlink(unlink)
+                self._session.commit()
+                _log(row, body, "failed", _media_bytes(inputs))
+                raise
+            self._close_before_dispatch(
+                row, body, inputs, conversation, now, unlink, "failed", cause=exc
+            )
             raise
         self._release_inputs(inputs, body, conversation, now, unlink)
         if generated is not None:
             unlink = [path for path in unlink if path != generated]
         self._session.commit()
-        self._unlink(unlink)
+        self._unlink(unlink, interaction_id=row.id)
         _log(row, body, row.status, _media_bytes(inputs))
         return Submitted(view=view, unlink=[])
 
@@ -335,27 +338,29 @@ class InteractionService:
         actor: Principal,
         body: InteractionCreate,
         now: datetime,
-    ) -> list[tuple[MediaObject | None, InspectedMedia | None]]:
+        loaded: list[tuple[MediaObject | None, InspectedMedia | None]],
+    ) -> None:
+        """Append inputs as they are accepted. A later failure can still release them."""
         images = 0
-        loaded: list[tuple[MediaObject | None, InspectedMedia | None]] = []
         for part in body.parts:
             if part.kind == "text":
                 loaded.append((None, None))
                 continue
             row = self._media(actor, part.media_id, allow_expired=False, now=now)
+            path = media_path(self._root, row.storage_key)
+            if not path.is_file():
+                raise DomainError("media_unavailable", "That media is no longer available.")
+            loaded.append((row, None))
+            payload = inspect_upload(path.read_bytes(), _limits(self._settings))
+            loaded[-1] = (row, payload)
             if part.kind == "image":
                 images += 1
                 if row.kind != "image":
                     raise DomainError("invalid_media", "That media is not an image.")
             if part.kind == "audio" and row.kind != "audio":
                 raise DomainError("invalid_media", "That media is not audio.")
-            path = media_path(self._root, row.storage_key)
-            if not path.is_file():
-                raise DomainError("media_unavailable", "That media is no longer available.")
-            loaded.append((row, inspect_upload(path.read_bytes(), _limits(self._settings))))
         if images > self._settings.media_max_images:
             raise DomainError("invalid_media", "Too many images are attached.")
-        return loaded
 
     def _release_inputs(
         self,
@@ -425,13 +430,24 @@ class InteractionService:
         if replayed is not None:
             raise _Replay(replayed)
         expected = existing.error_code
+        now = self._clock.now()
+        filters = [
+            InteractionRecord.id == existing.id,
+            InteractionRecord.error_code == expected,
+        ]
+        if expected == "reserved":
+            # The timestamp is the attempt epoch. Only the update that still
+            # sees the expired epoch wins, so two reclaimers cannot both proceed.
+            filters.append(InteractionRecord.created_at == ensure_aware(existing.created_at))
         result = self._session.execute(
             update(InteractionRecord)
-            .where(
-                InteractionRecord.id == existing.id,
-                InteractionRecord.error_code == expected,
+            .where(*filters)
+            .values(
+                error_code="reserved",
+                status="failed",
+                response_json=None,
+                created_at=now,
             )
-            .values(error_code="reserved", status="failed", response_json=None)
             .returning(InteractionRecord.id)
             .execution_options(synchronize_session=False)
         )
@@ -466,9 +482,55 @@ class InteractionService:
         row.error_code = code
         row.response_json = None
 
-    def _unlink(self, paths: list[Path]) -> None:
+    def _close_before_dispatch(
+        self,
+        row: InteractionRecord,
+        body: InteractionCreate,
+        inputs: list[tuple[MediaObject | None, InspectedMedia | None]],
+        conversation: Conversation,
+        now: datetime,
+        unlink: list[Path],
+        code: str,
+        *,
+        cause: BaseException | None = None,
+    ) -> None:
+        """Store a pre-dispatch failure and delete media a retry will not read.
+
+        A key can submit the same payload again, so those files stay until that
+        retry or the TTL. A turn with no key has ended: its files are deleted
+        after the failure row is committed. Cleanup failure does not erase that
+        row and is not reported as a successful turn.
+        """
+        self._abandon(row, code)
+        if not body.idempotency_key:
+            self._release_inputs(inputs, body, conversation, now, unlink)
+        self._session.commit()
+        if not body.idempotency_key:
+            try:
+                self._unlink(unlink, interaction_id=row.id)
+            except DomainError as cleanup:
+                if cause is not None:
+                    raise cleanup from cause
+                raise
+        _log(row, body, "failed", _media_bytes(inputs))
+
+    def _unlink(self, paths: list[Path], *, interaction_id: str) -> None:
+        failed = 0
         for path in paths:
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                failed += 1
+        if failed:
+            _LOG.error(
+                "interaction media cleanup failed id=%s files=%s",
+                interaction_id,
+                failed,
+            )
+            raise DomainError(
+                "media_cleanup_failed",
+                "Request media could not be deleted.",
+            )
 
     def _fail(self, row: InteractionRecord, code: str) -> None:
         row.status = "failed"
@@ -486,7 +548,9 @@ class InteractionService:
         if existing.request_json != canonical:
             raise DomainError("idempotency_conflict", "The idempotency key was already used.")
         if existing.error_code == "reserved":
-            raise DomainError("in_progress", "This interaction is already in progress.")
+            if self._reservation_current(existing):
+                raise DomainError("in_progress", "This interaction is already in progress.")
+            return None
         if existing.error_code in {"in_progress", "dispatched"}:
             raise DomainError(
                 "outcome_uncertain",
@@ -500,6 +564,12 @@ class InteractionService:
                 "The model provider did not complete the interaction.",
             )
         return Submitted(view=_stored_view(existing), unlink=[])
+
+    def _reservation_current(self, row: InteractionRecord) -> bool:
+        """A reserved row younger than the worker lease is still in this process."""
+        started = ensure_aware(row.created_at)
+        window = timedelta(seconds=self._settings.lease_seconds)
+        return started + window > self._clock.now()
 
     def _existing(self, actor: Principal, key: str | None) -> InteractionRecord | None:
         if not key:

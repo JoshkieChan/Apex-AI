@@ -6,6 +6,7 @@ import io
 import logging
 import threading
 import wave
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -641,10 +642,13 @@ def test_history_includes_both_speakers_and_stays_with_the_owner(client: TestCli
     assert hidden.status_code == 404
 
 
-def test_pre_dispatch_failure_keeps_media_for_the_same_key(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+def test_pre_dispatch_failure_deletes_unkeyed_request_media(
+    client: TestClient, session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     image_id = _upload(client, _png(1, 1), "keep.png")
+    other_id = _upload_as(client, _png(2, 2), "other.png", "dev-approver")
+    keyed_id = _upload(client, _png(1, 1), "keyed.png")
+    root: Path = client.app.state.media_root
 
     def broken(*_args: object, **_kwargs: object) -> None:
         raise DomainError("invalid_request", "The context could not be assembled.")
@@ -654,7 +658,6 @@ def test_pre_dispatch_failure_keeps_media_for_the_same_key(
         "/v1/interactions",
         headers=auth(),
         json={
-            "idempotency_key": "media-retry",
             "project_key": "lab",
             "parts": [
                 {"kind": "text", "text": "describe"},
@@ -663,6 +666,30 @@ def test_pre_dispatch_failure_keeps_media_for_the_same_key(
         },
     )
     assert failed.status_code == 400
+    assert failed.json()["error"] == "invalid_request"
+    held = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={
+            "idempotency_key": "media-retry",
+            "project_key": "lab",
+            "parts": [
+                {"kind": "text", "text": "describe"},
+                {"kind": "image", "media_id": keyed_id},
+            ],
+        },
+    )
+    assert held.status_code == 400
+    session.expire_all()
+    stored = session.get(MediaObject, image_id)
+    keyed = session.get(MediaObject, keyed_id)
+    other = session.get(MediaObject, other_id)
+    assert stored is not None and stored.deleted_at is not None
+    assert not (root / stored.storage_key).exists()
+    assert keyed is not None and keyed.deleted_at is None
+    assert (root / keyed.storage_key).is_file()
+    assert other is not None and other.deleted_at is None
+    assert (root / other.storage_key).is_file()
     monkeypatch.undo()
     retried = client.post(
         "/v1/interactions",
@@ -672,7 +699,7 @@ def test_pre_dispatch_failure_keeps_media_for_the_same_key(
             "project_key": "lab",
             "parts": [
                 {"kind": "text", "text": "describe"},
-                {"kind": "image", "media_id": image_id},
+                {"kind": "image", "media_id": keyed_id},
             ],
         },
     )
@@ -815,10 +842,280 @@ def test_abandoned_retries_do_not_double_send(
     engine.dispose()
 
 
+def test_pre_dispatch_cleanup_failure_stays_observable(
+    client: TestClient, session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    image_id = _upload(client, _png(1, 1), "locked.png")
+    root: Path = client.app.state.media_root
+    session.expire_all()
+    stored = session.get(MediaObject, image_id)
+    assert stored is not None
+    path = root / stored.storage_key
+    captured: list[str] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured.append(record.getMessage())
+
+    handler = Capture()
+    logger = logging.getLogger("apex.interaction")
+    logger.addHandler(handler)
+    logger.setLevel(logging.ERROR)
+    held = path.open("rb")
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise DomainError("invalid_request", "The context could not be assembled.")
+
+    monkeypatch.setattr(MemoryStore, "assemble", broken)
+    try:
+        failed = client.post(
+            "/v1/interactions",
+            headers=auth(),
+            json={
+                "project_key": "lab",
+                "parts": [
+                    {"kind": "text", "text": "describe"},
+                    {"kind": "image", "media_id": image_id},
+                ],
+            },
+        )
+    finally:
+        held.close()
+        logger.removeHandler(handler)
+    assert failed.status_code == 500
+    assert failed.json()["error"] == "media_cleanup_failed"
+    assert "could not be deleted" in failed.json()["message"]
+    assert path.is_file()
+    assert any("media cleanup failed" in message for message in captured)
+    session.expire_all()
+    row = session.scalars(
+        select(InteractionRecord).where(InteractionRecord.error_code == "invalid_request")
+    ).one()
+    assert row.status == "failed"
+    assert row.error_code == "invalid_request"
+    media = session.get(MediaObject, image_id)
+    assert media is not None and media.deleted_at is not None
+
+
+def test_uncertain_dispatch_keeps_request_media(client: TestClient, session: Session) -> None:
+    image_id = _upload(client, _png(1, 1), "sent.png")
+    other_id = _upload_as(client, _png(2, 2), "bystander.png", "dev-approver")
+    root: Path = client.app.state.media_root
+    provider: MockModelProvider = client.app.state.provider
+    provider.fail_after_send = True
+    failed = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={
+            "idempotency_key": "sent-media",
+            "parts": [
+                {"kind": "text", "text": "describe"},
+                {"kind": "image", "media_id": image_id},
+            ],
+        },
+    )
+    assert failed.status_code == 409
+    assert failed.json()["error"] == "outcome_uncertain"
+    assert len(provider.turns) == 1
+    session.expire_all()
+    stored = session.get(MediaObject, image_id)
+    other = session.get(MediaObject, other_id)
+    assert stored is not None and stored.deleted_at is None
+    assert (root / stored.storage_key).is_file()
+    assert other is not None and other.deleted_at is None
+    row = session.scalars(
+        select(InteractionRecord).where(InteractionRecord.idempotency_key == "sent-media")
+    ).one()
+    assert row.error_code == "dispatched"
+    provider.fail_after_send = False
+    again = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={
+            "idempotency_key": "sent-media",
+            "parts": [
+                {"kind": "text", "text": "describe"},
+                {"kind": "image", "media_id": image_id},
+            ],
+        },
+    )
+    assert again.status_code == 409
+    assert again.json()["error"] == "outcome_uncertain"
+    assert len(provider.turns) == 1
+    session.expire_all()
+    kept = session.get(MediaObject, image_id)
+    assert kept is not None and kept.deleted_at is None
+    assert (root / kept.storage_key).is_file()
+
+
+def test_abandoned_reservation_can_be_retried(client: TestClient, session: Session) -> None:
+    created = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={"idempotency_key": "abandoned-reserve", "parts": [{"kind": "text", "text": "once"}]},
+    )
+    assert created.status_code == 200
+    provider: MockModelProvider = client.app.state.provider
+    before = len(provider.turns)
+    row = session.scalars(
+        select(InteractionRecord).where(InteractionRecord.idempotency_key == "abandoned-reserve")
+    ).one()
+    row.status = "failed"
+    row.error_code = "reserved"
+    row.response_json = None
+    row.created_at = client.app.state.clock.now() - timedelta(
+        seconds=client.app.state.settings.lease_seconds + 1
+    )
+    session.commit()
+    recovered = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={"idempotency_key": "abandoned-reserve", "parts": [{"kind": "text", "text": "once"}]},
+    )
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["id"] == created.json()["id"]
+    assert len(provider.turns) == before + 1
+
+
+def test_fresh_reservation_is_not_stolen(client: TestClient, session: Session) -> None:
+    created = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={"idempotency_key": "fresh-reserve", "parts": [{"kind": "text", "text": "once"}]},
+    )
+    assert created.status_code == 200
+    provider: MockModelProvider = client.app.state.provider
+    before = len(provider.turns)
+    row = session.scalars(
+        select(InteractionRecord).where(InteractionRecord.idempotency_key == "fresh-reserve")
+    ).one()
+    row.status = "failed"
+    row.error_code = "reserved"
+    row.response_json = None
+    session.commit()
+    waiting = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={"idempotency_key": "fresh-reserve", "parts": [{"kind": "text", "text": "once"}]},
+    )
+    assert waiting.status_code == 409
+    assert waiting.json()["error"] == "in_progress"
+    assert len(provider.turns) == before
+
+
+def test_dispatched_reservation_is_not_replayed(client: TestClient, session: Session) -> None:
+    created = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={"idempotency_key": "left-dispatched", "parts": [{"kind": "text", "text": "once"}]},
+    )
+    assert created.status_code == 200
+    provider: MockModelProvider = client.app.state.provider
+    before = len(provider.turns)
+    row = session.scalars(
+        select(InteractionRecord).where(InteractionRecord.idempotency_key == "left-dispatched")
+    ).one()
+    row.status = "failed"
+    row.error_code = "dispatched"
+    row.response_json = None
+    row.created_at = client.app.state.clock.now() - timedelta(hours=2)
+    session.commit()
+    retry = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={"idempotency_key": "left-dispatched", "parts": [{"kind": "text", "text": "once"}]},
+    )
+    assert retry.status_code == 409
+    assert retry.json()["error"] == "outcome_uncertain"
+    assert len(provider.turns) == before
+
+
+def test_expired_reservations_have_one_winner(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    database = tmp_path / "reclaim-race.db"
+    url = f"sqlite+pysqlite:///{database.as_posix()}"
+    engine = create_db_engine(url)
+    Base.metadata.create_all(engine)
+    settings = Settings(
+        _env_file=None,
+        environment="test",
+        dev_auth_enabled=True,
+        auth_issuer=ISSUER,
+        auth_audience=AUDIENCE,
+        auth_public_key_pem=PUBLIC_PEM,
+        auth_private_key_pem=PRIVATE_PEM,
+        seed_dev_principals=True,
+        database_url=url,
+        model_provider="mock",
+        log_level="WARNING",
+        lease_seconds=60,
+    )
+    application = create_app(settings=settings, engine=engine)
+    client = TestClient(application)
+    client.__enter__()
+    created = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={"idempotency_key": "reclaim-race", "parts": [{"kind": "text", "text": "once"}]},
+    )
+    assert created.status_code == 200
+    with Session(engine) as db:
+        row = db.scalars(
+            select(InteractionRecord).where(InteractionRecord.idempotency_key == "reclaim-race")
+        ).one()
+        row.status = "failed"
+        row.error_code = "reserved"
+        row.response_json = None
+        row.created_at = datetime.now(UTC) - timedelta(seconds=settings.lease_seconds + 5)
+        db.commit()
+    provider: MockModelProvider = client.app.state.provider
+    started = threading.Event()
+    release = threading.Event()
+    original = provider.respond
+
+    def blocked(turn: ProviderTurn) -> ProviderText:
+        started.set()
+        assert release.wait(timeout=5)
+        return original(turn)
+
+    provider.respond = blocked  # type: ignore[method-assign]
+    outcomes: list[tuple[int, str]] = []
+
+    def post() -> None:
+        response = client.post(
+            "/v1/interactions",
+            headers=auth(),
+            json={"idempotency_key": "reclaim-race", "parts": [{"kind": "text", "text": "once"}]},
+        )
+        outcomes.append((response.status_code, str(response.json().get("error", "ok"))))
+
+    first = threading.Thread(target=post)
+    second = threading.Thread(target=post)
+    first.start()
+    assert started.wait(timeout=5)
+    second.start()
+    second.join(timeout=5)
+    release.set()
+    first.join(timeout=5)
+    provider.respond = original  # type: ignore[method-assign]
+    assert sorted(outcomes) == [(200, "ok"), (409, "in_progress")] or sorted(outcomes) == [
+        (200, "ok"),
+        (409, "outcome_uncertain"),
+    ]
+    assert len(provider.turns) == 2
+    client.__exit__(None, None, None)
+    engine.dispose()
+
+
 def _upload(client: TestClient, payload: bytes, name: str) -> str:
+    return _upload_as(client, payload, name, "dev-user")
+
+
+def _upload_as(client: TestClient, payload: bytes, name: str, principal: str) -> str:
     response = client.post(
         "/v1/media",
-        headers=auth(),
+        headers=auth(principal),
         files={"file": (name, payload, "application/octet-stream")},
     )
     assert response.status_code == 200, response.text

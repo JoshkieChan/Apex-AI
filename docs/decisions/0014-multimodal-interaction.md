@@ -20,6 +20,8 @@ The browser client is `web/`. It uses the same API and holds no provider key.
 
 JPEG and WebP validation checks the container and dimensions. PNG inflation is bounded by the declared size. That is not a full rasterizer. GIF, M4A, and WebM are out. Live OpenAI and Anthropic perception is not claimed. Real-time duplex voice, video, and a local model server remain later work behind the same provider interface. Deleting a temporary file does not erase a provider log, a backup, or WAL.
 
+A later defect fix keeps this decision. A `reserved` row younger than `APEX_LEASE_SECONDS` is still in progress. An older `reserved` row can be reclaimed by the same principal and payload; the compare-and-swap moves `created_at` to that attempt. `dispatched` is not reclaimed and is not sent again. A pre-dispatch failure with no idempotency key deletes that turn's request files after the failure row is committed. A key keeps those files so the same payload can be retried. A turn that may already have been sent keeps its request files until TTL.
+
 ## Alternatives rejected
 
 A separate vision agent, a permanent object store, a new Python image library, and automatic provider fallback were rejected. The standard library covers the checks this milestone needs, and fallback would move user content to a provider the operator did not select.

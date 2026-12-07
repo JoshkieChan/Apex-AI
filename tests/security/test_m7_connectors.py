@@ -23,7 +23,6 @@ from apex.connectors.hydration import bind_execution_ceiling
 from apex.connectors.reference import (
     configure_device,
     fail_note_after_write,
-    mark_device_unavailable,
     read_device,
     read_item,
     read_note,
@@ -35,7 +34,7 @@ from apex.contracts.schemas import RiskLevel
 from apex.coordination.graph import AgentRule, decompose, validate_graph
 from apex.errors import DomainError
 from apex.execution.engine import ExecutionEngine
-from apex.persistence.models import DeviceRecord, Execution, PermissionGrant, Principal
+from apex.persistence.models import Connection, DeviceRecord, Execution, PermissionGrant, Principal
 from apex.persistence.repository import executions_for_step, get_principal_by_key
 from apex.runtime_ids import new_id
 
@@ -601,6 +600,114 @@ def test_ceiling_bind_does_not_mark_an_unsent_execution(
     assert sent.outcome_certainty == "possibly_sent"
 
 
+def test_execution_ceiling_follows_persisted_device_state(
+    client: TestClient, session: Session
+) -> None:
+    """A live in-memory device must not outrank the session's current rows."""
+    connection_id, pairing_code, device_id = _register(client, _device_body())
+    assert pairing_code is not None and device_id is not None
+    paired = client.post(
+        f"/v1/devices/{device_id}/pair",
+        headers=auth("dev-registrar"),
+        json={"pairing_code": pairing_code},
+    )
+    assert paired.status_code == 200
+    _authorize(client, connection_id, ["device.configure"])
+    accepted = _accept(client, connection_id, "configure", "medium", "device.configure")
+    _grant(session, "dev-user", "device.configure", "allow")
+    capability_id = str(accepted["capability_id"])
+    assert read_device("reference-device")["available"] is True
+
+    from apex.connectors.reference import restore_device
+
+    restore_device("reference-device", paired=False, available=False)
+    assert read_device("reference-device")["available"] is False
+    repaired = client.post(
+        "/v1/tasks",
+        headers=auth(),
+        json={"request": "Set reference device label to west"},
+    )
+    assert repaired.status_code == 201, repaired.text
+    assert repaired.json()["status"] == "completed"
+    assert read_device("reference-device")["available"] is True
+    assert read_device("reference-device")["label"] == "west"
+
+    session.expire_all()
+    stored = session.get(DeviceRecord, device_id)
+    connection = session.get(Connection, connection_id)
+    assert stored is not None and connection is not None
+    stored.health = "unavailable"
+    session.commit()
+    restore_device("reference-device", paired=True, available=True)
+    denied = client.post(
+        "/v1/tasks",
+        headers=auth(),
+        json={"request": "Set reference device label to east"},
+    )
+    assert denied.status_code == 201, denied.text
+    assert denied.json()["status"] != "completed"
+    after_health = read_device("reference-device")
+    assert after_health is not None
+    assert after_health["available"] is False
+    assert after_health["label"] == "west"
+
+    session.expire_all()
+    stored = session.get(DeviceRecord, device_id)
+    connection = session.get(Connection, connection_id)
+    assert stored is not None and connection is not None
+    stored.pairing_state = "revoked"
+    stored.health = "unavailable"
+    connection.state = "revoked"
+    session.commit()
+    restore_device("reference-device", paired=True, available=True)
+    session.expire_all()
+    bind_execution_ceiling(session, capability_id)
+    revoked = read_device("reference-device")
+    assert revoked is not None
+    assert revoked["paired"] is False
+    assert revoked["available"] is False
+
+    session.expire_all()
+    stored = session.get(DeviceRecord, device_id)
+    connection = session.get(Connection, connection_id)
+    assert stored is not None and connection is not None
+    stored.pairing_state = "paired"
+    stored.health = "unavailable"
+    connection.state = "degraded"
+    session.commit()
+    restore_device("reference-device", paired=True, available=True)
+    session.expire_all()
+    bind_execution_ceiling(session, capability_id)
+    disconnected = read_device("reference-device")
+    assert disconnected is not None
+    assert disconnected["paired"] is True
+    assert disconnected["available"] is False
+
+    session.expire_all()
+    stored = session.get(DeviceRecord, device_id)
+    connection = session.get(Connection, connection_id)
+    assert stored is not None and connection is not None
+    stored.health = "ok"
+    connection.state = "active"
+    session.commit()
+    restore_device("reference-device", paired=False, available=False)
+    session.expire_all()
+    bind_execution_ceiling(session, capability_id)
+    assert read_device("reference-device")["available"] is True
+
+    session.expire_all()
+    stored = session.get(DeviceRecord, device_id)
+    connection = session.get(Connection, connection_id)
+    assert stored is not None and connection is not None
+    stored.health = "unavailable"
+    connection.state = "degraded"
+    bind_execution_ceiling(session, capability_id)
+    assert stored.health == "unavailable"
+    assert connection.state == "degraded"
+    assert read_device("reference-device")["available"] is False
+    session.rollback()
+
+
 def test_health_does_not_reactivate_a_disconnected_connection(client: TestClient) -> None:
     connection_id, pairing_code, device_id = _register(client, _device_body())
     assert pairing_code is not None and device_id is not None
@@ -728,7 +835,15 @@ def test_multi_system_goal_verifies_both_sides_and_does_not_replay(
     assert read_item("bolt") == {"name": "bolt", "quantity": 4}
     lookup_count = _execution_count(session, "api.reference.lookup")
 
-    mark_device_unavailable("reference-device")
+    session.expire_all()
+    device_connection = session.scalar(select(Connection).where(Connection.kind == "device"))
+    assert device_connection is not None
+    disconnected = client.post(
+        f"/v1/connections/{device_connection.id}/disconnect",
+        headers=auth("dev-registrar"),
+    )
+    assert disconnected.status_code == 200, disconnected.text
+    assert read_device("reference-device")["available"] is False
     partial = client.post(
         "/v1/goals",
         headers=auth(),
