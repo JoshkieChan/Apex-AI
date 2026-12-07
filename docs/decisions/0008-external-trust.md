@@ -18,4 +18,4 @@ Local tests can use an HTTP JWKS fixture and a local HTTPS MCP fixture. Producti
 
 ## Current behavior
 
-OpenID Connect discovery reads one configured issuer. When a JWKS URL is configured, that URL is used and discovery is not. Production readiness requires Alembic revision `0006_reliability`. A JWKS fetch connects only to the address that passed the destination check, keeps that name for TLS server name indication, and compares the address again after the response.
+OpenID Connect discovery reads one configured issuer. When a JWKS URL is configured, that URL is used and discovery is not. Production readiness requires Alembic revision `0009_controls`. This note previously named `0006_reliability`, which was the readiness revision when the sentence was added. A JWKS fetch connects only to the address that passed the destination check, keeps that name for TLS server name indication, and compares the address again after the response.

@@ -18,4 +18,18 @@ Worker `/health` is 200 only while the last successful poll is fresh. Claimed wo
 
 ## Consequences
 
-M5.2 is not formally accepted by this record. M6 stays on hold. Vault and live OIDC stay deferred. Schema revision remains `0006_reliability`.
+When this record was written, M5.2 was not formally accepted. The closing statement was:
+
+> M5.2 is not formally accepted by this record. M6 stays on hold. Vault and live OIDC stay deferred. Schema revision remains `0006_reliability`.
+
+That statement described the tree at the time. Schema revision `0006_reliability` was current then. Vault and live OIDC stay deferred. Horizontal scaling and exactly-once delivery to an arbitrary remote system stay outside this decision.
+
+## Acceptance
+
+Accepted for integration into `main` on 2026-12-07.
+
+The acceptance covers the behavior in this record. Persisted execution status and `outcome_certainty` decide coordination. A non-idempotent call that may have been sent is not replayed. `compose.deploy.yml` is a loopback scaffold, not an internet deployment. The supported topology is one worker.
+
+The implementation is on this tree. The M5.2 closure, remediation, and dispatch-certainty records in `docs/status.md` name the earlier verification runs. GitHub Actions `quality`, `deployment`, and `frontend` succeeded on `f05efc581756cf01ada5580a0abe27d0b579aa3e` before this acceptance note. Coordination, reliability, reconciliation, and the deployment probe cover the behavior. See `docs/engineering/evaluation.md`.
+
+This acceptance is not production readiness. It does not publish version `1.0.0`, create a Git tag, or deploy the service. M6 is no longer on hold: multimodal interaction, governed connectors, and release candidate `1.0.0rc1` are in this tree. The current schema revision is `0009_controls`. The operator checklist in `docs/release/v1.0.md` remains open.

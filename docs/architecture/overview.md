@@ -1,6 +1,6 @@
 # Architecture overview
 
-Apex in this milestone is one Python process with a recovery poller. The API accepts a request, and `apex.runtime.Orchestrator` moves the task through interpretation, planning, authority, execution, and verification.
+Apex is one package. The API process accepts a request. A separate worker resumes recoverable goals. `apex.runtime.Orchestrator` moves a task through interpretation, planning, authority, execution, and verification.
 
 ## Components
 
@@ -17,9 +17,25 @@ Apex in this milestone is one Python process with a recovery poller. The API acc
 | `apex.execution` | Schema, authority, timeout, and execution record |
 | `apex.verification` | Deterministic checks and claim assessment. Missing evidence is not a pass |
 | `apex.memory` | Governed memory, provenance, retrieval, and context assembly. Proposals stay untrusted |
-| `apex.providers` | Mock, OpenAI, and Anthropic structured-output adapters |
-| `apex.mcp` | Fixture client, explicit registration, discovery review |
+| `apex.providers` | Mock, OpenAI, and Anthropic adapters. Modality flags default off for the commercial adapters |
+| `apex.mcp` | Fixture client, explicit registration, discovery review. Discovery does not execute |
+| `apex.interaction` | Text, image, and audio turns. Does not execute a capability or write governed memory |
+| `apex.connectors` | Connection records, allowlisted reference operations, and device pairing |
+| `apex.operations` | Operator execution hold. A hold is not a grant and cannot be delegated |
+| `apex.reconciliation` | Settles an uncertain execution from an independent read. Does not call the adapter again |
 | `apex.persistence` | SQLAlchemy models, repositories, Alembic metadata |
+
+## How the pieces meet
+
+A task enters through `apex.api`. `apex.runtime` interprets it, plans with registered capabilities, checks authority, executes, and verifies. The plan is not a grant. `apex.execution` checks the registry, the input schema, and authority again.
+
+A coordinated goal uses `apex.coordination`. Logical agents are roles for that goal. An export waits for a different principal who can approve. The worker resumes only `planned` and `running` goals, through a lease on the goal. `awaiting_approval`, `uncertain`, `failed`, `partial`, `completed`, and `cancelled` stay put. The goal is `completed` only when the current plan revision has a passed verification.
+
+An interaction stays in `apex.interaction`. It normalizes text, an image, or short audio, calls the configured model, and returns text. Instructions inside that content do not grant permission.
+
+A connector is a record of an external system. The in-process MCP fixture, the reference inventory, and the reference device are the working paths. Execution of an accepted operation still goes through `apex.execution`. Pairing does not by itself make a device available. Availability also requires healthy device state and an active connection.
+
+An operator with `operations.suspend` can hold new attempts. The hold does not replay uncertain work and does not resume a task that already failed.
 
 ## Dependency direction
 
