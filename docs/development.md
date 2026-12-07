@@ -80,11 +80,11 @@ uv run pytest
 The default suite uses SQLite and the mock provider. It does not call OpenAI or Anthropic. Set `APEX_POSTGRES_TEST_URL` to apply migrations during the PostgreSQL tests:
 
 ```powershell
-$env:APEX_POSTGRES_TEST_URL = "postgresql+psycopg://apex:apex@localhost:5432/apex"
+$env:APEX_POSTGRES_TEST_URL = "postgresql+psycopg://apex:apex@localhost:5432/apex_pytest"
 uv run pytest tests/integration/test_migrations.py
 ```
 
-`uv run python -m tests.integration.deployment_probe` is the disposable deployment check. `uv run python -m tests.integration.backup_restore` is the disposable dump and restore check. Neither one completes the operator checklist. Which cases gate the candidate is listed in [evaluation](engineering/evaluation.md).
+`uv run python -m tests.integration.deployment_probe` is the disposable deployment check. `uv run python -m tests.integration.backup_restore` is the disposable dump and restore check. Neither one completes the operator checklist. The class of each checklist item is in [the v1.0 candidate](release/v1.0.md). Which cases gate the candidate is listed in [evaluation](engineering/evaluation.md). Do not point `APEX_POSTGRES_TEST_URL` at the development database `apex` when the test downgrades or drops it. Use a disposable database.
 
 For the web client: `npm test`, `npm run typecheck`, and `npm run build` from `web/`.
 

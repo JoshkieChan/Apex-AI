@@ -26,7 +26,7 @@ Schema drift marks the operation `schema_changed` and disables the capability. A
 
 ## Data
 
-The reference inventory and device live in process memory. They are not governed memory and they are not sent to a model provider. A note is external state. Verification reads that state back. A lost response after the note is stored stays `uncertain`.
+The reference inventory and device live in process memory. They are not governed memory and they are not sent to a model provider. Before a device operation runs, execution restores pairing and availability from the current session's device and connection rows. A stale process-local flag does not override those rows. A note is external state. Verification reads that state back. A lost response after the note is stored stays `uncertain`.
 
 ## Devices later
 
