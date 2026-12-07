@@ -77,6 +77,8 @@ _GOAL_TRANSITIONS: dict[str, frozenset[str]] = {
     ),
     "awaiting_approval": frozenset({"running", "failed", "cancelled"}),
     "failed": frozenset({"running"}),
+    # Reconciliation is the exit. The worker still claims planned and running only.
+    "uncertain": frozenset({"awaiting_approval", "running", "completed", "partial", "failed"}),
 }
 
 
