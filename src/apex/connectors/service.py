@@ -147,8 +147,11 @@ class ConnectionService:
         connection.scopes = list(dict.fromkeys(scopes))
         connection.expires_at = expires_at
         connection.updated_at = now
+        device = self._device(connection)
         if connection.kind == "device" and not self._device_paired(connection):
             connection.state = "pending_authorization"
+        elif device is not None and device.health == "unavailable":
+            connection.state = "degraded"
         else:
             connection.state = "active"
         self._refresh_gate(connection)

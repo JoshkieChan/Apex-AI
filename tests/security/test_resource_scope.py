@@ -11,7 +11,10 @@ from tests.conftest import auth
 
 from apex.authority.scope import enforce_resource_scope
 from apex.errors import DomainError
-from apex.persistence.models import Delegation
+from apex.mcp.fixture import read_record
+from apex.persistence.models import Delegation, Task
+from apex.persistence.repository import get_grant, get_principal_by_key
+from apex.worker import recover_available
 
 LOOKUP = "Look up fixture record alpha"
 BETA = "Look up fixture record beta"
@@ -139,6 +142,87 @@ def test_scope_change_invalidates_the_approval(client: TestClient, session: Sess
     assert decided.json()["status"] == "failed"
     assert decided.json()["error"]["code"] == "approval_mismatch"
     assert decided.json()["executions"] == []
+
+
+def test_narrowed_grant_rejects_an_approval_made_under_the_wide_grant(
+    client: TestClient, session: Session
+) -> None:
+    """A grant narrowed after approval must not authorize the delegated update."""
+    tools = _register_lookup(client)
+    updated = next(tool for tool in tools if tool["tool_name"] == "records_update")
+    client.post(
+        f"/v1/mcp/tools/{updated['id']}/register",
+        headers=auth("dev-registrar"),
+        json={
+            "risk": "high",
+            "permission_key": "records.update",
+            "verification_kind": "records.update",
+        },
+    )
+    delegator = get_principal_by_key(session, "dev-user")
+    assert delegator is not None
+    grant = get_grant(session, delegator.id, "records.update")
+    assert grant is not None and grant.resource_scope == "*"
+    delegation_id = _delegate(client, "alpha", permission="records.update")
+    created = client.post(
+        "/v1/tasks",
+        headers=auth("dev-restricted"),
+        json={
+            "request": "Update fixture record alpha status to closed",
+            "delegation_id": delegation_id,
+        },
+    )
+    assert created.status_code == 201
+    waiting = created.json()
+    assert waiting["status"] == "awaiting_approval"
+    task_id = waiting["id"]
+    approval_id = waiting["approvals"][0]["id"]
+
+    session.expire_all()
+    held = session.get(Task, task_id)
+    assert held is not None
+    held.lease_owner = "held-for-scope-test"
+    held.lease_expires_at = datetime.now(UTC) + timedelta(hours=1)
+    session.commit()
+
+    decided = client.post(
+        f"/v1/approvals/{approval_id}/decision",
+        headers=auth("dev-approver"),
+        json={"decision": "approved", "reason": "wide grant still covers alpha"},
+    )
+    assert decided.status_code == 200
+    approved = decided.json()
+    assert approved["status"] == "awaiting_approval"
+    assert approved["approvals"][0]["status"] == "approved"
+    assert approved["approvals"][0]["id"] == approval_id
+    assert approved["executions"] == []
+    assert read_record("alpha") == {"name": "alpha", "status": "open"}
+
+    session.expire_all()
+    narrowed = get_grant(session, delegator.id, "records.update")
+    assert narrowed is not None
+    narrowed.resource_scope = "beta"
+    released = session.get(Task, task_id)
+    assert released is not None
+    released.lease_owner = None
+    released.lease_expires_at = None
+    session.commit()
+
+    recover_available(
+        factory=client.app.state.session_factory,
+        settings=client.app.state.settings,
+        registry=client.app.state.registry,
+        provider=client.app.state.provider,
+        clock=client.app.state.clock,
+    )
+
+    resumed = client.get(f"/v1/tasks/{task_id}", headers=auth("dev-restricted"))
+    assert resumed.status_code == 200
+    outcome = resumed.json()
+    assert outcome["status"] == "failed"
+    assert outcome["error"]["code"] in {"approval_mismatch", "scope_violation"}
+    assert outcome["executions"] == []
+    assert read_record("alpha") == {"name": "alpha", "status": "open"}
 
 
 def test_expiry_after_planning_is_rejected_at_execution(

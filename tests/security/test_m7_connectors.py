@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from tests.conftest import auth
+from tests.unit.test_intent_plan_authority import _plan_step
+from tests.unit.test_intent_plan_authority import _principal as _make_principal
 
+from apex.authority.engine import AuthorityEngine
+from apex.capabilities.builtins import TextAnalyzeInput, TextAnalyzeOutput
+from apex.capabilities.registry import CapabilityRegistry, CapabilitySpec
+from apex.clock import FrozenClock
 from apex.connectors.catalog import API_ENDPOINT, DEVICE_ENDPOINT
 from apex.connectors.reference import (
+    configure_device,
     fail_note_after_write,
     mark_device_unavailable,
     read_device,
@@ -19,10 +29,12 @@ from apex.connectors.reference import (
     seed_item,
 )
 from apex.connectors.service import ConnectionService
+from apex.contracts.schemas import RiskLevel
 from apex.coordination.graph import AgentRule, decompose, validate_graph
 from apex.errors import DomainError
+from apex.execution.engine import ExecutionEngine
 from apex.persistence.models import Execution, PermissionGrant, Principal
-from apex.persistence.repository import get_principal_by_key
+from apex.persistence.repository import executions_for_step, get_principal_by_key
 from apex.runtime_ids import new_id
 
 SYSTEMS = "Coordinate reference systems: look up 'bolt' and label the reference device 'west'"
@@ -344,6 +356,158 @@ def test_two_owners_do_not_share_a_server(client: TestClient, session: Session) 
     first.trust_status = "revoked"
     session.flush()
     assert second.trust_status != "revoked"
+
+
+def test_reauthorize_keeps_a_disconnected_device_degraded(
+    client: TestClient, session: Session
+) -> None:
+    connection_id, pairing_code, device_id = _register(client, _device_body())
+    assert pairing_code is not None and device_id is not None
+    paired = client.post(
+        f"/v1/devices/{device_id}/pair",
+        headers=auth("dev-registrar"),
+        json={"pairing_code": pairing_code},
+    )
+    assert paired.status_code == 200
+    _authorize(client, connection_id, ["device.configure"])
+    _accept(client, connection_id, "configure", "medium", "device.configure")
+    _grant(session, "dev-user", "device.configure", "allow")
+    disconnected = client.post(
+        f"/v1/connections/{connection_id}/disconnect",
+        headers=auth("dev-registrar"),
+    )
+    assert disconnected.status_code == 200
+    assert disconnected.json()["state"] == "degraded"
+    again = client.post(
+        f"/v1/connections/{connection_id}/authorize",
+        headers=auth("dev-registrar"),
+        json={"scopes": ["device.configure"]},
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["state"] == "degraded"
+    try:
+        configure_device("reference-device", "west")
+    except DomainError as exc:
+        assert exc.code == "device_unavailable"
+    else:
+        raise AssertionError("configure_device accepted a disconnected device")
+    labeled = client.post(
+        "/v1/tasks",
+        headers=auth(),
+        json={"request": "Set reference device label to west"},
+    )
+    assert labeled.status_code == 201, labeled.text
+    assert labeled.json()["status"] != "completed"
+    assert read_device("reference-device")["label"] != "west"
+    refreshed = client.post(
+        f"/v1/connections/{connection_id}/health",
+        headers=auth("dev-registrar"),
+    )
+    assert refreshed.status_code == 200
+    assert refreshed.json()["state"] == "degraded"
+
+
+def test_ceiling_bind_does_not_mark_an_unsent_execution(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FrozenClock()
+    principal = _make_principal(session, "executor")
+    session.add(
+        PermissionGrant(
+            id=new_id(),
+            principal_id=principal.id,
+            permission_key="text.analyze",
+            effect="allow",
+            created_at=clock.now(),
+        )
+    )
+    plan, step = _plan_step(session, principal.id, clock)
+    calls = {"n": 0}
+    observed: dict[str, str] = {}
+
+    def counting(payload: Mapping[str, object], timeout_seconds: float) -> dict[str, object]:
+        del payload, timeout_seconds
+        calls["n"] += 1
+        return {"word_count": 2, "character_count": 7, "preview": "one two"}
+
+    registry = CapabilityRegistry()
+    registry.register(
+        CapabilitySpec(
+            id="text.analyze",
+            name="Analyze text",
+            description="count",
+            permission_key="text.analyze",
+            risk=RiskLevel.low,
+            input_model=TextAnalyzeInput,
+            output_model=TextAnalyzeOutput,
+            adapter=counting,
+            verification_kind="text.analyze",
+        )
+    )
+    session.commit()
+
+    def explode(bound_session: Session, capability_id: str) -> None:
+        del capability_id
+        row = executions_for_step(bound_session, step.id)[-1]
+        observed["certainty"] = row.outcome_certainty
+        raise DomainError(
+            "connection_unavailable",
+            "The connection cannot accept work.",
+            dispatched=False,
+        )
+
+    monkeypatch.setattr("apex.connectors.hydration.bind_execution_ceiling", explode)
+    engine = ExecutionEngine(session, registry, AuthorityEngine(session), clock)
+    with pytest.raises(DomainError) as denied:
+        engine.execute(
+            task_id=plan.task_id,
+            principal_id=principal.id,
+            step=step,
+            approval=None,
+            prior_outputs={},
+            operation_hash=step.operation_hash,
+        )
+    assert denied.value.code == "connection_unavailable"
+    assert observed["certainty"] == "not_sent"
+    assert calls["n"] == 0
+    stored = executions_for_step(session, step.id)[-1]
+    assert stored.outcome_certainty == "not_sent"
+    assert stored.status == "failed"
+
+    later_plan, later_step = _plan_step(session, principal.id, clock)
+    session.commit()
+
+    def ran(payload: Mapping[str, object], timeout_seconds: float) -> dict[str, object]:
+        del payload, timeout_seconds
+        calls["n"] += 1
+        return {"word_count": "not-a-number"}
+
+    registry.replace(
+        CapabilitySpec(
+            id="text.analyze",
+            name="Analyze text",
+            description="count",
+            permission_key="text.analyze",
+            risk=RiskLevel.low,
+            input_model=TextAnalyzeInput,
+            output_model=TextAnalyzeOutput,
+            adapter=ran,
+            verification_kind="text.analyze",
+        )
+    )
+    monkeypatch.setattr("apex.connectors.hydration.bind_execution_ceiling", lambda *_args: None)
+    with pytest.raises(ValidationError):
+        engine.execute(
+            task_id=later_plan.task_id,
+            principal_id=principal.id,
+            step=later_step,
+            approval=None,
+            prior_outputs={},
+            operation_hash=later_step.operation_hash,
+        )
+    sent = executions_for_step(session, later_step.id)[-1]
+    assert calls["n"] == 1
+    assert sent.outcome_certainty == "possibly_sent"
 
 
 def test_health_does_not_reactivate_a_disconnected_connection(client: TestClient) -> None:

@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from apex.authority.engine import AuthorityEngine
-from apex.authority.scope import enforce_resource_scope
+from apex.authority.scope import enforce_resource_scope, narrower_resource_scope
 from apex.capabilities.registry import CapabilityRegistry
 from apex.clock import SystemClock, ensure_aware
 from apex.contracts.schemas import ApprovalStatus, Decision, ExecutionStatus
@@ -193,8 +193,6 @@ class ExecutionEngine:
                 return winner
             raise AdvanceYield() from exc
 
-        record.outcome_certainty = "possibly_sent"
-        self._session.commit()
         from apex.connectors.project import bind_project, reset_project
         from apex.persistence.models import Task
 
@@ -205,6 +203,8 @@ class ExecutionEngine:
                 from apex.connectors.hydration import bind_execution_ceiling
 
                 bind_execution_ceiling(self._session, spec.id)
+                record.outcome_certainty = "possibly_sent"
+                self._session.commit()
                 raw = run_bounded(spec.adapter, payload, spec.timeout_seconds)
                 output = spec.output_model.model_validate(raw)
             except DomainError as exc:
@@ -245,7 +245,11 @@ class ExecutionEngine:
                 "permission_denied",
                 "The principal is not allowed to use this capability.",
             )
-        enforce_resource_scope(delegation.resource_scope, payload, resource_fields)
+        enforce_resource_scope(
+            narrower_resource_scope(self._session, delegation, now),
+            payload,
+            resource_fields,
+        )
 
     def _require_matching_approval(
         self,

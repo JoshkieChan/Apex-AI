@@ -11,7 +11,7 @@ from tests.conftest import auth
 from apex.capabilities.builtins import build_default_registry
 from apex.coordination.graph import AgentRule, GraphNode, validate_graph
 from apex.errors import DomainError
-from apex.persistence.models import GoalSubtask, LogicalAgent
+from apex.persistence.models import Execution, GoalSubtask, LogicalAgent, PlanStep
 
 PARALLEL = "Coordinate: count the words in 'alpha beta' and count the words in 'gamma'"
 SEQUENTIAL = (
@@ -94,6 +94,141 @@ def test_executor_export_stops_for_approval(client: TestClient) -> None:
     assert again.status_code == 200
     assert again.json()["status"] == "awaiting_approval"
     assert again.json()["subtasks"][0]["execution_id"] is None
+
+
+def test_export_goal_creates_one_bound_pending_approval(client: TestClient) -> None:
+    body = _goal(client, EXPORT)
+    by_key = {row["key"]: row for row in body["subtasks"]}
+    assert body["status"] == "awaiting_approval"
+    assert "s1" in by_key
+    assert by_key["s0"]["execution_id"] is None
+    assert by_key["s0"]["capability_id"] == "records.export"
+    assert by_key["s1"]["agent_key"] == "verifier"
+    assert by_key["s1"]["depends_on"] == ["s0"]
+    assert by_key["s1"]["capability_id"] is None
+    task = client.get(f"/v1/tasks/{body['task_id']}", headers=auth())
+    assert task.status_code == 200
+    view = task.json()
+    assert len(view["approvals"]) == 1
+    approval = view["approvals"][0]
+    step = view["plan"]["steps"][0]
+    assert approval["status"] == "pending"
+    assert approval["capability_id"] == step["capability_id"] == "records.export"
+    assert approval["operation_hash"] == step["operation_hash"]
+    assert approval["canonical_payload"] == step["input_payload"]
+    assert approval["canonical_bindings"] == step["input_bindings"]
+    assert approval["plan_step_id"] == step["id"]
+    assert view["executions"] == []
+    again = client.post(f"/v1/goals/{body['id']}/run", headers=auth())
+    assert again.status_code == 200
+    assert again.json()["status"] == "awaiting_approval"
+    assert again.json()["subtasks"][0]["execution_id"] is None
+    repeated = client.get(f"/v1/tasks/{body['task_id']}", headers=auth()).json()
+    assert len(repeated["approvals"]) == 1
+    assert repeated["approvals"][0]["id"] == approval["id"]
+    assert repeated["approvals"][0]["status"] == "pending"
+    assert repeated["executions"] == []
+
+
+def test_export_approval_rejects_the_requester_and_a_changed_payload(client: TestClient) -> None:
+    body = _goal(client, EXPORT)
+    task = client.get(f"/v1/tasks/{body['task_id']}", headers=auth()).json()
+    assert len(task["approvals"]) == 1
+    approval = task["approvals"][0]
+    own = client.post(
+        f"/v1/approvals/{approval['id']}/decision",
+        headers=auth(),
+        json={"decision": "approved", "reason": "I requested this export."},
+    )
+    assert own.status_code == 403
+    assert own.json()["error"] == "separation_of_duties"
+    with client.app.state.session_factory() as session:
+        step = session.get(PlanStep, approval["plan_step_id"])
+        assert step is not None
+        step.input_payload = {
+            "destination_label": "other-archive",
+            "content": {"note": "tampered"},
+        }
+        session.commit()
+    changed = client.post(
+        f"/v1/approvals/{approval['id']}/decision",
+        headers=auth("dev-approver"),
+        json={"decision": "approved", "reason": "The changed payload was reviewed."},
+    )
+    assert changed.status_code == 409
+    assert changed.json()["error"] == "approval_mismatch"
+    stayed = client.get(f"/v1/goals/{body['id']}", headers=auth()).json()
+    assert stayed["status"] == "awaiting_approval"
+    assert all(row["execution_id"] is None for row in stayed["subtasks"])
+    current = client.get(f"/v1/tasks/{body['task_id']}", headers=auth()).json()
+    assert current["approvals"][0]["status"] == "pending"
+    assert current["executions"] == []
+
+
+def test_rejected_export_approval_fails_the_goal_without_the_adapter(client: TestClient) -> None:
+    body = _goal(client, EXPORT)
+    task = client.get(f"/v1/tasks/{body['task_id']}", headers=auth()).json()
+    assert len(task["approvals"]) == 1
+    rejected = client.post(
+        f"/v1/approvals/{task['approvals'][0]['id']}/decision",
+        headers=auth("dev-approver"),
+        json={"decision": "rejected", "reason": "The destination is not approved."},
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "failed"
+    assert rejected.json()["executions"] == []
+    goal = client.get(f"/v1/goals/{body['id']}", headers=auth()).json()
+    assert goal["status"] == "failed"
+    assert goal["error_code"] == "approval_rejected"
+    assert goal["task_status"] == "failed"
+    assert all(row["execution_id"] is None for row in goal["subtasks"])
+
+
+def test_approved_export_completes_only_after_the_verifier_passes(client: TestClient) -> None:
+    body = _goal(client, EXPORT)
+    task = client.get(f"/v1/tasks/{body['task_id']}", headers=auth()).json()
+    assert len(task["approvals"]) == 1
+    approval_id = task["approvals"][0]["id"]
+    decided = client.post(
+        f"/v1/approvals/{approval_id}/decision",
+        headers=auth("dev-approver"),
+        json={"decision": "approved", "reason": "The archive label and content were reviewed."},
+    )
+    assert decided.status_code == 200
+    assert decided.json()["status"] == "completed"
+    assert len(decided.json()["executions"]) == 1
+    goal = client.get(f"/v1/goals/{body['id']}", headers=auth()).json()
+    by_key = {row["key"]: row for row in goal["subtasks"]}
+    assert goal["status"] == "completed"
+    assert goal["task_status"] == "completed"
+    assert goal["revision"] == 1
+    assert by_key["s0"]["status"] == "completed"
+    assert by_key["s0"]["execution_id"] is not None
+    assert by_key["s1"]["agent_key"] == "verifier"
+    assert by_key["s1"]["depends_on"] == ["s0"]
+    assert by_key["s1"]["status"] == "completed"
+    passed = [
+        row
+        for row in goal["verifications"]
+        if row["status"] == "passed" and row["revision"] == goal["revision"]
+    ]
+    assert passed == [
+        {
+            "revision": 1,
+            "status": "passed",
+            "method": "deterministic_recompute",
+            "shared_model": False,
+            "failure_reason": None,
+        }
+    ]
+    with client.app.state.session_factory() as session:
+        execution = session.get(Execution, by_key["s0"]["execution_id"])
+        assert execution is not None
+        assert execution.approval_id == approval_id
+        assert execution.capability_id == "records.export"
+        assert execution.status == "succeeded"
+        rows = list(session.scalars(select(Execution).where(Execution.task_id == body["task_id"])))
+        assert len(rows) == 1
 
 
 def test_restricted_principal_cannot_execute(client: TestClient) -> None:
