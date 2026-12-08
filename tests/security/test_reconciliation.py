@@ -102,6 +102,37 @@ def test_reconciliation_confirms_failure_and_can_stay_inconclusive(
     )
 
 
+def test_expired_reconcile_grant_is_denied(client: TestClient, session: Session) -> None:
+    """Grant expiry must deny reconciliation the same way AuthorityEngine does."""
+    from apex.persistence.repository import get_grant, get_principal_by_key
+
+    _register_update(client)
+    set_drop_after_write(True)
+    created = client.post("/v1/tasks", headers=auth(), json={"request": UPDATE})
+    approval = created.json()["approvals"][0]["id"]
+    uncertain = client.post(
+        f"/v1/approvals/{approval}/decision",
+        headers=auth("dev-approver"),
+        json={"decision": "approved", "reason": "apply it"},
+    )
+    execution_id = uncertain.json()["executions"][0]["id"]
+    user = get_principal_by_key(session, "dev-user")
+    assert user is not None
+    grant = get_grant(session, user.id, "operations.reconcile")
+    assert grant is not None
+    grant.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    session.commit()
+    denied_status = client.get(f"/v1/executions/{execution_id}/reconciliation", headers=auth())
+    assert denied_status.status_code == 403
+    assert denied_status.json()["error"] == "permission_denied"
+    denied = client.post(f"/v1/executions/{execution_id}/reconcile", headers=auth())
+    assert denied.status_code == 403
+    assert denied.json()["error"] == "permission_denied"
+    stored = session.get(Execution, execution_id)
+    assert stored is not None
+    assert stored.outcome_certainty == "possibly_sent"
+
+
 def test_not_sent_and_active_lease_are_not_retried_blindly(
     client: TestClient, session: Session
 ) -> None:

@@ -11,10 +11,11 @@ from typing import Any
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from apex.authority.engine import AuthorityEngine
 from apex.capabilities.registry import CapabilityRegistry
 from apex.clock import Clock
 from apex.config import Settings
-from apex.contracts.schemas import ExecutionStatus, OutcomeKind, TaskStatus
+from apex.contracts.schemas import Decision, ExecutionStatus, OutcomeKind, TaskStatus
 from apex.coordination.service import CoordinationService
 from apex.errors import DomainError
 from apex.mcp.fixture import operation_landed, read_record
@@ -29,7 +30,6 @@ from apex.persistence.models import (
     Task,
     TaskEvent,
 )
-from apex.persistence.repository import get_grant
 from apex.runtime.transitions import affected_rows, transition
 from apex.runtime_ids import new_id
 
@@ -122,8 +122,9 @@ class ReconciliationService:
         return _view(execution, self._attempts(execution.id))
 
     def _authorized(self, execution_id: str, actor: Principal) -> tuple[Execution, Task]:
-        grant = get_grant(self._session, actor.id, "operations.reconcile")
-        if grant is None or grant.effect != "allow" or grant.revoked_at is not None:
+        # Same ceiling as other control-plane routes: expiry and revocation deny.
+        decision = AuthorityEngine(self._session).evaluate(actor.id, "operations.reconcile")
+        if decision != Decision.allow:
             raise DomainError("permission_denied", "The principal cannot reconcile operations.")
         execution = self._session.get(Execution, execution_id)
         if execution is None:

@@ -45,8 +45,8 @@ Validation errors add `details` with `loc`, `msg`, and `type` only.
 | GET | `/v1/devices/{id}` | owner | device metadata |
 | POST | `/v1/delegations` | bearer | one-hop delegation the caller already holds |
 | POST | `/v1/grants/revoke` | grant administrator | set a grant to deny and stamp `revoked_at` |
-| GET | `/v1/executions/{id}/reconciliation` | owner with `operations.reconcile` | certainty and the latest evidence |
-| POST | `/v1/executions/{id}/reconcile` | owner with `operations.reconcile` | one reconciliation attempt; 409 when leased, exhausted, or not reconcilable |
+| GET | `/v1/executions/{id}/reconciliation` | owner with a live `operations.reconcile` allow grant | certainty and the latest evidence |
+| POST | `/v1/executions/{id}/reconcile` | owner with a live `operations.reconcile` allow grant | one reconciliation attempt; 409 when leased, exhausted, or not reconcilable |
 | POST | `/v1/memory` | `memory.create` or `memory.manage` for system scope | create a governed memory; the owner is the caller |
 | POST | `/v1/memory/search` | `memory.read` | authorized memories, ranked, excluding superseded and expired rows |
 | POST | `/v1/memory/context` | `memory.read` | assembled context, governing instruction, included and excluded ids |
