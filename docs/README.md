@@ -25,6 +25,7 @@ Apex is a provider-independent intelligence and execution runtime. Start with th
 ## Build and change
 
 - [Development guide](development.md) — prerequisites, local setup, configuration, tests, and the contribution path
+- [Tester guide](testing.md) — guided v1.0.0rc1 scenarios: denial, approval, delegation, verification
 - [Agent execution contract](engineering/agent-execution-contract.md) — how a coding agent is expected to change this repository
 - [Evaluation](engineering/evaluation.md) — which tests gate the candidate
 - [AGENTS.md](../AGENTS.md) — engineering rules for people and agents

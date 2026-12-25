@@ -32,8 +32,13 @@ This is a release candidate, not a production deployment and not a general-avail
 | --- | --- |
 | Find a document | [Documentation index](docs/README.md) |
 | Run it locally | [Development guide](docs/development.md) |
+| Evaluate the release candidate | [Tester guide](docs/testing.md) |
 | See milestone scope | [Milestones](docs/milestones.md) |
 | Read a decision | [ADR index](docs/decisions/README.md) |
 | Deploy, back up, or check permissions | [Operations and security](docs/operations/README.md) |
 | See what is release-ready | [v1.0 release candidate](docs/release/v1.0.md) |
 | Change the code | [AGENTS.md](AGENTS.md) |
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

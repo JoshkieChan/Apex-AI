@@ -8,6 +8,8 @@ The sections below are point-in-time verification records. Each one keeps the sc
 
 The current tree includes M1 through the M8 release candidate. The version is `1.0.0rc1`. The schema revision is `0009_controls`. ADR 0013 accepts M5.2 for integration into `main`. M6, M7, and M8 are in this tree. That acceptance is not production readiness. The operator checklist in `docs/release/v1.0.md` remains open. Milestone scope is summarized in `docs/milestones.md`.
 
+Tester-readiness pass on this candidate: the media cleanup-failure test now simulates the unlink failure directly instead of holding the file open, which only blocks deletion on Windows and let the test fail on POSIX CI; the development guide gained a verified SQLite quickstart, cross-platform commands, and the development key-generation step; and the tree gained an Apache-2.0 `LICENSE`, a tester guide, a security policy, and a tester issue template. No behavior, schema, or version changed. Live provider, Vault, OIDC, and PostgreSQL/Docker paths remain unverified in this pass.
+
 ## Release hardening
 
 This pass fixes three defects in the integrated tree. It does not add a milestone, a schema revision, or a dependency. Version remains `1.0.0rc1`. Schema remains `0009_controls`.

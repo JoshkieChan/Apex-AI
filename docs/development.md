@@ -6,22 +6,88 @@ Local setup for the release candidate. Production identity, secret custody, and 
 
 - Python 3.12
 - [uv](https://docs.astral.sh/uv/)
-- Docker, for PostgreSQL and the deployment probe
+- Docker, only for the PostgreSQL path and the deployment probe. The SQLite
+  quickstart below does not need it.
 - Node.js, only if you change `web/`
+- `curl` for the examples (`curl.exe` on Windows PowerShell, where plain
+  `curl` is an alias for a different command)
 
 Tests must run without a paid API key. The mock provider is the model fixture.
 
-## Setup
+## Setup: SQLite quickstart (no Docker)
+
+This is the fastest way to evaluate the release candidate. It uses a local
+SQLite file instead of PostgreSQL; the supported deployment topology remains
+one API process, one worker, and PostgreSQL (see below).
 
 ```bash
 uv sync
-copy .env.example .env
-docker compose -f infrastructure/docker/compose.yaml up -d
+cp .env.example .env        # PowerShell: copy .env.example .env
+```
+
+Then edit `.env` and set these values (everything else can stay as shipped):
+
+```ini
+APEX_DATABASE_URL=sqlite+pysqlite:///./apex.local.db
+APEX_AUTH_PUBLIC_KEY_FILE=./dev-public.pem
+APEX_AUTH_PRIVATE_KEY_FILE=./dev-private.pem
+APEX_DEV_TOKEN_ISSUANCE=true
+APEX_DEV_TOKEN_BOOTSTRAP=choose-your-own-local-value
+```
+
+Generate the development RS256 key pair. The shipped `.env.example` has empty
+key settings, and protected routes refuse tokens until both keys exist. This
+command works on every platform because it uses the `cryptography` package
+that `uv sync` already installed:
+
+```bash
+uv run python -c "from cryptography.hazmat.primitives.asymmetric import rsa; from cryptography.hazmat.primitives import serialization as s; k=rsa.generate_private_key(public_exponent=65537,key_size=2048); open('dev-private.pem','wb').write(k.private_bytes(s.Encoding.PEM,s.PrivateFormat.PKCS8,s.NoEncryption())); open('dev-public.pem','wb').write(k.public_key().public_bytes(s.Encoding.PEM,s.PublicFormat.SubjectPublicKeyInfo))"
+```
+
+The `.pem` files and `.env` are git-ignored. Never commit them, and never use
+this development key pair or the development token issuer outside your own
+machine.
+
+Create the schema and start the API:
+
+```bash
 uv run alembic upgrade head
 uv run apex-api
 ```
 
-On PowerShell, `copy` works for the example env file. The API listens on `http://127.0.0.1:8000`. This Compose file starts PostgreSQL only. It uses host port 5432 and the volume `apex_pg_data`. It does not start the API or the worker.
+The API listens on `http://127.0.0.1:8000`. Note that Alembic reads
+`APEX_DATABASE_URL` from the process environment, not from `.env`; with no
+environment variable set it falls back to `sqlite+pysqlite:///./apex.local.db`
+from `alembic.ini`, which is the same file the quickstart `.env` points the
+API at. If you change the database URL, export it in your shell before running
+Alembic so both tools migrate and use the same database.
+
+## Setup: PostgreSQL with Docker
+
+This Compose file starts PostgreSQL only. It uses host port 5432 and the volume
+`apex_pg_data`. It does not start the API or the worker.
+
+```bash
+uv sync
+cp .env.example .env        # PowerShell: copy .env.example .env
+docker compose -f infrastructure/docker/compose.yaml up -d
+```
+
+Keep the shipped `APEX_DATABASE_URL` (it points at the Compose database), set
+the key-file, token-issuance, and bootstrap values exactly as in the SQLite
+quickstart, generate the key pair, then export the database URL so Alembic
+migrates PostgreSQL rather than its SQLite fallback:
+
+```bash
+export APEX_DATABASE_URL=postgresql+psycopg://apex:apex@localhost:5432/apex
+uv run alembic upgrade head
+uv run apex-api
+```
+
+On PowerShell, set it with
+`$env:APEX_DATABASE_URL = "postgresql+psycopg://apex:apex@localhost:5432/apex"`.
+Skipping the export is the easiest way to end up with a migrated SQLite file
+and an unmigrated PostgreSQL database.
 
 The local API finishes an eligible goal inside the request when `APEX_DEFER_GOAL_EXECUTION` is false. A one-shot resume of expired leases is `uv run apex-worker --once`.
 
@@ -41,15 +107,33 @@ Development principals are seeded when `APEX_SEED_DEV_PRINCIPALS=true`:
 | `dev-registrar` | `capability.register` allow |
 | `dev-denied` | `text.analyze` deny |
 
-Local signing runs when `APEX_DEV_AUTH_ENABLED=true` and the issuer, audience, and both PEM keys are set. `POST /v1/dev/tokens` also requires `APEX_DEV_TOKEN_ISSUANCE` and `X-Apex-Dev-Bootstrap` from a loopback peer. It is refused when `APEX_ENVIRONMENT=production`. `X-Apex-Principal` is not an identity.
+Local signing runs when `APEX_DEV_AUTH_ENABLED=true` and the issuer, audience, and both PEM keys are set. `POST /v1/dev/tokens` also requires `APEX_DEV_TOKEN_ISSUANCE=true` and an `X-Apex-Dev-Bootstrap` header matching `APEX_DEV_TOKEN_BOOTSTRAP`, from a loopback peer. Without the header the route answers 404, the same as when issuance is disabled. It is refused when `APEX_ENVIRONMENT=production`. `X-Apex-Principal` is not an identity.
 
 ```bash
-curl.exe -s http://127.0.0.1:8000/v1/health
-curl.exe -s http://127.0.0.1:8000/ready
-curl.exe -s -X POST http://127.0.0.1:8000/v1/dev/tokens -H "Content-Type: application/json" -d "{\"subject\":\"dev-user\"}"
+curl -s http://127.0.0.1:8000/v1/health
+curl -s http://127.0.0.1:8000/ready
+curl -s -X POST http://127.0.0.1:8000/v1/dev/tokens \
+  -H "Content-Type: application/json" \
+  -H "X-Apex-Dev-Bootstrap: choose-your-own-local-value" \
+  -d '{"subject":"dev-user"}'
 ```
 
-Use the returned `access_token` as `Authorization: Bearer ...`.
+On Windows PowerShell use `curl.exe` and escape the JSON quotes:
+`-d "{\"subject\":\"dev-user\"}"`.
+
+Use the returned `access_token` as `Authorization: Bearer ...`. Then submit a
+first task:
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/v1/tasks \
+  -H "Authorization: Bearer <access_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"request":"Count the words in the following text: Apex keeps authority explicit","project_key":"demo"}'
+```
+
+A completed task reports `status: completed`, a passed verification, and the
+word count. For guided scenarios covering denial, approval, and delegation,
+see the [tester guide](testing.md).
 
 `APEX_MODEL_PROVIDER=mock` is the default. OpenAI and Anthropic adapters exist and are tested with mocked HTTP. An empty provider key must fail the call. It must not fall back to a hidden credential.
 

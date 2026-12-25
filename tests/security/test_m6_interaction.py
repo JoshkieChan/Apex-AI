@@ -861,7 +861,18 @@ def test_pre_dispatch_cleanup_failure_stays_observable(
     logger = logging.getLogger("apex.interaction")
     logger.addHandler(handler)
     logger.setLevel(logging.ERROR)
-    held = path.open("rb")
+
+    # Holding the file open only blocks unlink on Windows; on POSIX the
+    # unlink succeeds. Fail the unlink directly so the cleanup-failure
+    # path is exercised on every platform.
+    real_unlink = Path.unlink
+
+    def failing_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == path:
+            raise PermissionError("simulated cleanup failure")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
 
     def broken(*_args: object, **_kwargs: object) -> None:
         raise DomainError("invalid_request", "The context could not be assembled.")
@@ -880,7 +891,6 @@ def test_pre_dispatch_cleanup_failure_stays_observable(
             },
         )
     finally:
-        held.close()
         logger.removeHandler(handler)
     assert failed.status_code == 500
     assert failed.json()["error"] == "media_cleanup_failed"
