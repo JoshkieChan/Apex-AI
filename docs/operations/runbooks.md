@@ -122,7 +122,7 @@ Action: dispute or supersede the current version, or delete it. Purge with `memo
 
 Symptoms: upload returns 400 or 413, or an interaction fails before the model call.
 
-Impact: the turn does not execute a tool because of text inside the file. Request-scoped bytes are deleted when the turn finishes, including failure.
+Impact: the turn does not execute a tool because of text inside the file. A pre-dispatch failure with no idempotency key deletes that turn's request files after the failure is stored. A key keeps the files so the same payload can be retried. A turn that may already have been sent keeps its files until `APEX_MEDIA_TTL_SECONDS`. `media_cleanup_failed` means the failure row was stored and at least one file could not be removed.
 
 Checks: the media type, declared size, and owner. Another principal's media is 404.
 

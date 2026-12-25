@@ -31,9 +31,9 @@ A task enters through `apex.api`. `apex.runtime` interprets it, plans with regis
 
 A coordinated goal uses `apex.coordination`. Logical agents are roles for that goal. An export waits for a different principal who can approve. The worker resumes only `planned` and `running` goals, through a lease on the goal. `awaiting_approval`, `uncertain`, `failed`, `partial`, `completed`, and `cancelled` stay put. The goal is `completed` only when the current plan revision has a passed verification.
 
-An interaction stays in `apex.interaction`. It normalizes text, an image, or short audio, calls the configured model, and returns text. Instructions inside that content do not grant permission.
+An interaction stays in `apex.interaction`. It normalizes text, an image, or short audio, calls the configured model, and returns text. Instructions inside that content do not grant permission. A reservation that has not been handed to the provider can be retried by the same key after `APEX_LEASE_SECONDS`. A reservation that may already have been sent is not sent again.
 
-A connector is a record of an external system. The in-process MCP fixture, the reference inventory, and the reference device are the working paths. Execution of an accepted operation still goes through `apex.execution`. Pairing does not by itself make a device available. Availability also requires healthy device state and an active connection.
+A connector is a record of an external system. The in-process MCP fixture, the reference inventory, and the reference device are the working paths. Execution of an accepted operation still goes through `apex.execution`. Pairing does not by itself make a device available. Availability also requires healthy device state and an active connection. Execution refreshes that availability from the current session rows before the adapter runs.
 
 An operator with `operations.suspend` can hold new attempts. The hold does not replay uncertain work and does not resume a task that already failed.
 

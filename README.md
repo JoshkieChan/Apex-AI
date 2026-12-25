@@ -24,7 +24,7 @@ The API and the worker share PostgreSQL, the registry, and the authority rules. 
 
 Version `1.0.0rc1`. Schema `0009_controls`. Milestones M1 through M8 are in this tree. M5.2 is accepted for integration into `main` by [ADR 0013](docs/decisions/0013-execution-certainty-and-deployment-limits.md).
 
-This is a release candidate, not a production deployment and not a general-availability release. The supported runtime is one API process and one worker. The [operator checklist](docs/release/v1.0.md) is still open. No Git tag and no GitHub release are published from this repository state.
+This is a release candidate, not a production deployment and not a general-availability release. The supported runtime is one API process and one worker. The [operator checklist](docs/release/v1.0.md) is still open. Hardening notes for this candidate are in [implementation status](docs/status.md). No Git tag and no GitHub release are published from this repository state.
 
 ## Start here
 
@@ -32,8 +32,13 @@ This is a release candidate, not a production deployment and not a general-avail
 | --- | --- |
 | Find a document | [Documentation index](docs/README.md) |
 | Run it locally | [Development guide](docs/development.md) |
+| Evaluate the release candidate | [Tester guide](docs/testing.md) |
 | See milestone scope | [Milestones](docs/milestones.md) |
 | Read a decision | [ADR index](docs/decisions/README.md) |
 | Deploy, back up, or check permissions | [Operations and security](docs/operations/README.md) |
 | See what is release-ready | [v1.0 release candidate](docs/release/v1.0.md) |
 | Change the code | [AGENTS.md](AGENTS.md) |
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
