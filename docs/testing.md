@@ -33,8 +33,8 @@ They use only task phrasings the local interpreter accepts; anything
 outside that list completes as a clarification and does not execute.
 
 On Windows, use Git Bash or WSL for the shell scenarios below, or use the
-web UI instead. CI covers Windows and macOS for the unit/demo/MCP-acceptance suite and
-frontend; the full suite and deployment paths are Linux-tested.
+web UI instead. Development and testing are Linux-based; Windows/macOS are not yet in CI,
+so platform reports are welcome.
 
 ## Honest scope of this candidate
 

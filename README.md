@@ -30,8 +30,9 @@ value is held in memory only for the tab session (never written to storage;
 Pasting a token is advanced only.
 
 On Windows, use Git Bash or WSL for the shell commands in the guides, or
-use the web UI. CI runs the unit/demo/MCP-acceptance suite and frontend on
-Windows and macOS; the full suite and deployment paths are Linux-tested.
+use the web UI. Development and testing are Linux-based; Windows/macOS are not yet in CI
+(the GitHub App needs workflows permission to add that matrix), so platform
+reports are welcome.
 
 Full guides: [development](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/development.md) · [tester guide](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md) · [release candidate](https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc5)
 

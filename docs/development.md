@@ -25,9 +25,9 @@ Budget about 5 minutes from clone to the authority checks on a cold machine (dep
   `curl` is an alias for a different command)
 
 Windows: use Git Bash or WSL for the shell commands in this guide and the
-tester guide, or use the web UI. CI runs the unit/demo/MCP-acceptance suite
-and the frontend on Windows and macOS; the full PostgreSQL/deployment paths
-remain Linux-tested. Platform reports are welcome via the tester template.
+tester guide, or use the web UI. Development and testing are Linux-based; Windows/macOS are not yet in CI
+(adding that matrix needs workflows permission on the GitHub App), so
+platform reports are welcome via the tester template.
 
 Tests must run without a paid API key. The mock provider is the model fixture.
 
