@@ -1,4 +1,4 @@
-# Tester guide: v1.0.0rc1
+# Tester guide: v1.0.0rc2
 
 Apex AI is a provider-independent intelligence and execution runtime. A request
 becomes a typed intent, a plan limited to registered capabilities, an authority
@@ -6,7 +6,7 @@ decision, a controlled execution, and an independent verification. Model output
 cannot add a capability, skip approval, or mark a check passed. The default is
 deny.
 
-This guide is for evaluating the `1.0.0rc1` release candidate locally. Follow
+This guide is for evaluating the `1.0.0rc2` release candidate locally. Follow
 the [development guide](development.md) first — the SQLite quickstart needs no
 Docker — then run the four scenarios below. They use only task phrasings the
 local interpreter accepts; anything outside that list completes as a
@@ -51,7 +51,15 @@ APPROVER=$(token dev-approver)
 Seeded grants: `dev-user` may run `text.analyze` and `records.lookup`, and
 needs approval for `records.export` and `records.update`. `dev-restricted`
 has no grants. `dev-approver` may approve and grant. Development auth is
-local-only; never expose this API beyond loopback with it enabled.
+local-only; never expose this API beyond loopback with it enabled. Tokens
+expire in 1 hour — re-run the minting block above when auth errors start.
+
+Prefer clicking to curling? The same `$USER` token goes into the web UI:
+`cd web && npm install && npm run dev`, open the printed URL, and paste it
+into the **Bearer token** field — or use the UI's **Get local dev token**
+helper with the bootstrap value from your `.env`. The four scenarios below
+are the 2-minute aha: allowed-and-verified, default deny, approval by a
+different principal, and delegation that cannot widen authority.
 
 ## Scenario 1: allowed, executed, verified
 

@@ -99,11 +99,39 @@ export function keepConversation(current: string, failed: boolean): string {
   return failed ? current : current;
 }
 
+export const DEV_PRINCIPALS = [
+  { subject: "dev-user", label: "dev-user — allowed, approval for export/update" },
+  { subject: "dev-restricted", label: "dev-restricted — no grants (see denial)" },
+  { subject: "dev-approver", label: "dev-approver — approves other principals" },
+  { subject: "dev-denied", label: "dev-denied — explicit deny" },
+] as const;
+
+export function devTokenBody(subject: string): Record<string, unknown> {
+  return { subject };
+}
+
+export function tokenFromResponse(payload: { access_token?: string }): string {
+  return payload.access_token ?? "";
+}
+
+export function errorGuidance(status: number, message: string): string {
+  if (status === 401 || status === 403) {
+    return `${message} Your local dev token may be missing, expired (tokens last 1 hour), or for a principal without this grant. Get a fresh dev-user token above, then try again.`;
+  }
+  if (status === 404) {
+    return `${message} If you were minting a token, check the API is running on loopback, APEX_DEV_TOKEN_ISSUANCE=true, and the bootstrap value matches your .env.`;
+  }
+  return message;
+}
+
 export async function readError(response: Response): Promise<string> {
   try {
     const body = (await response.json()) as { error?: string; message?: string };
-    return body.message || body.error || `Request failed (${response.status})`;
+    return errorGuidance(
+      response.status,
+      body.message || body.error || `Request failed (${response.status})`,
+    );
   } catch {
-    return `Request failed (${response.status})`;
+    return errorGuidance(response.status, `Request failed (${response.status})`);
   }
 }

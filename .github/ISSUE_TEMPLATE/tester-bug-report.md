@@ -1,7 +1,7 @@
 ---
 name: Tester bug report
-about: Report a problem found while evaluating the v1.0.0rc1 release candidate
-title: "[rc1] "
+about: Report a problem found while evaluating the v1.0.0rc2 release candidate
+title: "[rc2] "
 labels: ""
 assignees: ""
 ---
@@ -12,7 +12,7 @@ assignees: ""
 
 ## Exact version
 
-- Commit or tag: <!-- e.g. v1.0.0rc1, or the full commit SHA from `git rev-parse HEAD` -->
+- Commit or tag: <!-- e.g. v1.0.0rc2, or the full commit SHA from `git rev-parse HEAD` -->
 - Setup path: <!-- SQLite quickstart / PostgreSQL with Docker -->
 - OS and version:
 - Python version (`python3 --version`):
