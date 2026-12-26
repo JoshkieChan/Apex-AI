@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  AUTHORITY_CHECKS,
+  authorityTaskBody,
   claimSubmit,
+  delegationBody,
+  summarizeRefusal,
+  summarizeTask,
   devTokenBody,
   errorGuidance,
   interactionBody,
@@ -96,5 +101,64 @@ describe("local dev token activation", () => {
     expect(errorGuidance(401, "Token expired.")).toContain("1 hour");
     expect(errorGuidance(404, "Not found.")).toContain("APEX_DEV_TOKEN_ISSUANCE");
     expect(errorGuidance(500, "Boom.")).toBe("Boom.");
+  });
+});
+
+describe("authority panel", () => {
+  it("uses tester-guide task phrasings and a control-plane delegation attempt", () => {
+    const allowed = AUTHORITY_CHECKS.find((check) => check.id === "allowed");
+    expect(authorityTaskBody(allowed!)).toEqual({
+      request: "Count the words in the following text: Apex keeps authority explicit",
+      project_key: "demo",
+    });
+    const delegation = delegationBody(new Date("2026-12-25T00:00:00Z"));
+    expect(delegation.permission_key).toBe("authority.approve");
+    expect(delegation.delegate_subject).toBe("dev-user");
+  });
+
+  it("summarizes allowed+verified, denied, and awaiting-approval truthfully", () => {
+    const allowed = summarizeTask({
+      id: "t1",
+      status: "completed",
+      outcome_kind: "executed",
+      result: { word_count: 4 },
+      executions: [{ capability_id: "text.analyze", status: "completed" }],
+      verifications: [
+        {
+          status: "passed",
+          summary: "Deterministic checks passed.",
+          checks: [{ name: "word_count", passed: true, detail: "4" }],
+        },
+      ],
+    });
+    expect(allowed.decision).toContain("Allowed, executed, and verified");
+    expect(allowed.detail).toContain("word_count 4");
+
+    const denied = summarizeTask({
+      id: "t2",
+      status: "failed",
+      outcome_kind: "denied",
+      error: { code: "permission_denied", message: "No grant." },
+      executions: [],
+      verifications: [],
+    });
+    expect(denied.decision).toContain("Denied by authority");
+    expect(denied.execution).toContain("Executions: 0");
+
+    const waiting = summarizeTask({
+      id: "t3",
+      status: "awaiting_approval",
+      approvals: [{ id: "a1", capability_id: "records.export", status: "pending" }],
+      executions: [],
+      verifications: [],
+    });
+    expect(waiting.decision).toContain("Approval required");
+    expect(waiting.detail).toContain("records.export (pending)");
+  });
+
+  it("summarizes delegation refusal without raw JSON", () => {
+    const card = summarizeRefusal(403, "delegation_forbidden", "Control-plane permissions cannot be delegated.");
+    expect(card.decision).toContain("Refused by authority");
+    expect(card.status).toContain("delegation_forbidden");
   });
 });

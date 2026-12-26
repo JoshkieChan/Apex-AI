@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.0.0rc3
+
+Authority-visibility release candidate. A stranger-tester pass on `1.0.0rc2`
+found the API scenarios sound but the web UI contradicting the headline
+claim: the interaction chat showed no grant decisions, so restricted
+principals still got mock replies. This pass adds a **See authority decide**
+panel to the web UI that runs the four tester scenarios as real tasks with
+the loaded principal token — allowed+verified, default deny (zero
+executions), approval required with self-approval refused and completion by
+`dev-approver`, and delegation refusal — with plain-language result cards
+instead of raw JSON. Switching principal tokens now starts a fresh
+conversation. The chat surface is labeled interaction-only. Demo output
+points to the `APEX_DEV_TOKEN_BOOTSTRAP=` line in `.env` without printing
+the value; docs state prerequisites (Python 3.12, uv, Node.js for the UI in
+a second terminal) and how to read scenario JSON.
+
+Honest scope is unchanged from `1.0.0rc2`: deterministic mock provider by
+default, live providers unverified, dev auth loopback-only and not a public
+mint, schema revision `0009_controls`, not production or general
+availability. The operator checklist stays open.
+
 ## 1.0.0rc2
 
 Tester-activation release candidate. This pass makes the candidate seeable and

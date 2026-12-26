@@ -32,4 +32,4 @@ These remain unchecked in [docs/release/v1.0.md](../release/v1.0.md):
 4. Live provider or connector validation with authorized credentials. CI uses mocks and the in-process fixtures.
 5. An explicit choice to publish or deploy. This candidate does not make that choice.
 
-Version `1.0.0rc2` stays the release candidate. Merging code into `main` does not deploy it and does not publish a GitHub release.
+Version `1.0.0rc3` stays the release candidate. Merging code into `main` does not deploy it and does not publish a GitHub release.

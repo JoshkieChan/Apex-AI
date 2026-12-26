@@ -135,3 +135,147 @@ export async function readError(response: Response): Promise<string> {
     return errorGuidance(response.status, `Request failed (${response.status})`);
   }
 }
+
+export type AuthorityCheckId = "allowed" | "denied" | "approval" | "delegation";
+
+export interface AuthorityCheck {
+  id: AuthorityCheckId;
+  title: string;
+  guidance: string;
+  request?: string;
+}
+
+export const AUTHORITY_CHECKS: AuthorityCheck[] = [
+  {
+    id: "allowed",
+    title: "Allowed + verified",
+    guidance: "Run as dev-user. The grant allows text.analyze, so it executes and verification passes.",
+    request: "Count the words in the following text: Apex keeps authority explicit",
+  },
+  {
+    id: "denied",
+    title: "Default deny",
+    guidance:
+      "Switch to dev-restricted or dev-denied above, load that token, then run. No grant means no execution.",
+    request: "Count the words in the following text: hello",
+  },
+  {
+    id: "approval",
+    title: "Approval by a different principal",
+    guidance:
+      "Run as dev-user. Export needs approval; self-approval is refused, then dev-approver can complete it.",
+    request:
+      "Count the words in 'alpha beta' and export the analysis to the archive labeled team-archive",
+  },
+  {
+    id: "delegation",
+    title: "Delegation cannot widen authority",
+    guidance: "Attempts to delegate the control-plane approval permission. Authority must refuse.",
+  },
+];
+
+export interface TaskApproval {
+  id: string;
+  capability_id: string;
+  status: string;
+}
+
+export interface TaskExecution {
+  capability_id: string;
+  status: string;
+  error_code?: string | null;
+}
+
+export interface TaskVerification {
+  status: string;
+  summary: string;
+  checks: { name: string; passed: boolean; detail: string }[];
+}
+
+export interface TaskResponse {
+  id: string;
+  status: string;
+  outcome_kind?: string | null;
+  result?: Record<string, unknown> | null;
+  error?: { code: string; message: string } | null;
+  approvals?: TaskApproval[];
+  executions?: TaskExecution[];
+  verifications?: TaskVerification[];
+}
+
+export interface AuthorityCard {
+  decision: string;
+  status: string;
+  execution: string;
+  verification: string;
+  detail: string;
+}
+
+export function authorityTaskBody(check: AuthorityCheck): Record<string, unknown> {
+  return { request: check.request ?? "", project_key: "demo" };
+}
+
+export function delegationBody(now: Date = new Date()): Record<string, unknown> {
+  return {
+    delegate_subject: "dev-user",
+    permission_key: "authority.approve",
+    resource_scope: "*",
+    expires_at: new Date(now.getTime() + 2 * 60 * 60 * 1000).toISOString(),
+  };
+}
+
+export function summarizeTask(task: TaskResponse): AuthorityCard {
+  const executions = task.executions ?? [];
+  const verifications = task.verifications ?? [];
+  const approvals = task.approvals ?? [];
+  const verificationPassed = verifications.some((item) => item.status === "passed");
+  let decision = "Task finished";
+  if (task.status === "awaiting_approval") {
+    decision = "Approval required — not executed yet";
+  } else if (task.outcome_kind === "denied" || task.error?.code === "permission_denied") {
+    decision = "Denied by authority — nothing executed";
+  } else if (task.status === "completed" && task.outcome_kind === "executed") {
+    decision = verificationPassed ? "Allowed, executed, and verified" : "Allowed and executed";
+  } else if (task.status === "failed") {
+    decision = "Failed — see detail";
+  }
+  const wordCount = task.result?.word_count;
+  const execution =
+    executions.length === 0
+      ? "Executions: 0"
+      : `Executions: ${executions.map((item) => `${item.capability_id} (${item.status})`).join(", ")}`;
+  const verification =
+    verifications.length === 0
+      ? "Verification: none yet"
+      : `Verification: ${verifications
+          .map(
+            (item) =>
+              `${item.status} — ${item.summary} (${item.checks.filter((check) => check.passed).length}/${item.checks.length} checks passed)`,
+          )
+          .join("; ")}`;
+  const details = [
+    `Status: ${task.status}${task.outcome_kind ? ` · Outcome: ${task.outcome_kind}` : ""}`,
+    typeof wordCount === "number" ? `Result: word_count ${wordCount}` : "",
+    approvals.length
+      ? `Approvals: ${approvals.map((item) => `${item.capability_id} (${item.status})`).join(", ")}`
+      : "",
+    task.error ? `Error: ${task.error.code} — ${task.error.message}` : "",
+  ].filter(Boolean);
+  return {
+    decision,
+    status: details[0],
+    execution,
+    verification,
+    detail: details.join("\n"),
+  };
+}
+
+export function summarizeRefusal(status: number, code: string, message: string): AuthorityCard {
+  return {
+    decision: "Refused by authority",
+    status: `HTTP ${status} · ${code}`,
+    execution: "Executions: 0",
+    verification: "Verification: not applicable — the request never ran",
+    detail: message,
+  };
+}

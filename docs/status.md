@@ -6,9 +6,21 @@ This file describes the code in the repository. It is not a roadmap disguised as
 
 The sections below are point-in-time verification records. Each one keeps the schema revision, pull-request state, and milestone scope that were true for the commit it names. A sentence there that M6 had not started, or that the schema was `0006_reliability`, describes that record.
 
-The current tree includes M1 through the M8 release candidate. The version is `1.0.0rc2`. The schema revision is `0009_controls`. ADR 0013 accepts M5.2 for integration into `main`. M6, M7, and M8 are in this tree. That acceptance is not production readiness. The operator checklist in `docs/release/v1.0.md` remains open. Milestone scope is summarized in `docs/milestones.md`.
+The current tree includes M1 through the M8 release candidate. The version is `1.0.0rc3`. The schema revision is `0009_controls`. ADR 0013 accepts M5.2 for integration into `main`. M6, M7, and M8 are in this tree. That acceptance is not production readiness. The operator checklist in `docs/release/v1.0.md` remains open. Milestone scope is summarized in `docs/milestones.md`.
 
-Tester-activation pass (this candidate, `1.0.0rc2`): the quickstart now leads with a one-command local demo (`scripts/apex_demo.py`) that prepares a loopback SQLite demo, starts the API, and mints/prints a `dev-user` token; the manual quickstart mints the token immediately after API start, documents the 1-hour expiry and the CORS origins the web UI needs, and gives the explicit paste-into-Bearer-token step. The web UI gained a bootstrap-based **Get local dev token** helper (existing loopback/bootstrap/issuance guards unchanged; bootstrap not stored), token guidance, auth-error guidance, and provider/model display. CORS now allows the `X-Apex-Dev-Bootstrap` header from explicitly configured origins. No schema, authority, or provider behavior changed; dev auth remains loopback-only and is not a public mint.
+Authority-visibility pass (this candidate, `1.0.0rc3`): the web UI gained a
+**See authority decide** panel that runs the tester-guide scenarios as real
+tasks with the loaded principal token and shows plain-language result cards
+(allowed+verified, denied with zero executions, approval required with
+self-approval refused and dev-approver completion, delegation refusal).
+Switching principal tokens starts a fresh conversation instead of erroring.
+The chat surface is now labeled as interaction-only; it does not by itself
+show grant decisions. Demo output points to the `APEX_DEV_TOKEN_BOOTSTRAP=`
+line in `.env` without printing the value, and docs state prerequisites
+(Python 3.12, uv, Node.js for the UI in a second terminal). No schema,
+authority, or provider behavior changed; dev auth remains loopback-only.
+
+Tester-activation pass (`1.0.0rc2`): the quickstart now leads with a one-command local demo (`scripts/apex_demo.py`) that prepares a loopback SQLite demo, starts the API, and mints/prints a `dev-user` token; the manual quickstart mints the token immediately after API start, documents the 1-hour expiry and the CORS origins the web UI needs, and gives the explicit paste-into-Bearer-token step. The web UI gained a bootstrap-based **Get local dev token** helper (existing loopback/bootstrap/issuance guards unchanged; bootstrap not stored), token guidance, auth-error guidance, and provider/model display. CORS now allows the `X-Apex-Dev-Bootstrap` header from explicitly configured origins. No schema, authority, or provider behavior changed; dev auth remains loopback-only and is not a public mint.
 
 Tester-readiness pass on this candidate: the media cleanup-failure test now simulates the unlink failure directly instead of holding the file open, which only blocks deletion on Windows and let the test fail on POSIX CI; the development guide gained a verified SQLite quickstart, cross-platform commands, and the development key-generation step; and the tree gained an Apache-2.0 `LICENSE`, a tester guide, a security policy, and a tester issue template. No behavior, schema, or version changed. Live provider, Vault, OIDC, and PostgreSQL/Docker paths remain unverified in this pass.
 
