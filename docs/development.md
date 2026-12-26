@@ -1,15 +1,16 @@
 # Development
 
-Local setup for the `1.0.0rc5` release candidate. Production identity, secret custody, and deployment choices stay in [operations](operations/README.md) and the [release candidate](release/v1.0.md).
+Local setup for the `1.0.0rc6` release candidate. Production identity, secret custody, and deployment choices stay in [operations](operations/README.md) and the [release candidate](release/v1.0.md).
 
 Starting from nothing? Clone first — every command below runs inside the clone:
 
 ```bash
 git clone https://github.com/JoshkieChan/Apex-AI.git
+cd Apex-AI && git checkout v1.0.0rc6
 cd Apex-AI
 ```
 
-Repository: https://github.com/JoshkieChan/Apex-AI · Release: https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc5 · Tester guide: https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md
+Repository: https://github.com/JoshkieChan/Apex-AI · Release: https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6 · Tester guide: https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md
 
 Budget about 5 minutes from clone to the authority checks on a cold machine (dependency downloads dominate; faster once cached). Port 8000 must be free — the demo/API binds `127.0.0.1:8000`, so stop anything already using it before you start, or startup will fail or, worse, you will talk to the wrong process.
 
@@ -19,7 +20,7 @@ Budget about 5 minutes from clone to the authority checks on a cold machine (dep
 - [uv](https://docs.astral.sh/uv/)
 - Docker, only for the PostgreSQL path and the deployment probe. The SQLite
   quickstart below does not need it.
-- Node.js with npm, for the web UI (and if you change `web/`); the UI runs
+- Node.js 22 with npm, for the web UI (and if you change `web/`); the UI runs
   in a second terminal while the API/demo keeps running in the first
 - `curl` for the examples (`curl.exe` on Windows PowerShell, where plain
   `curl` is an alias for a different command)
@@ -305,6 +306,6 @@ For the web client: `npm ci`, then `npm test`, `npm run typecheck`, and `npm run
 
 ## Contribution
 
-Read [AGENTS.md](../AGENTS.md) and the [agent execution contract](engineering/agent-execution-contract.md) before changing behavior. Extend an existing module before adding a package. Schema changes go through Alembic. The current revision is `0009_controls`. Do not call `create_all` on startup.
+Read [AGENTS.md](../AGENTS.md) and the [agent execution contract](engineering/agent-execution-contract.md) before changing behavior. Extend an existing module before adding a package. Schema changes go through Alembic. The current revision is `0010_rc6_hardening`. Do not call `create_all` on startup.
 
 Run the checks above before claiming a change is done. Tests must not need a paid key. Do not skip or delete a failing test to get a green suite. Do not commit secrets. Open a pull request. Do not force-push, and do not rewrite published history to make a review look clean.

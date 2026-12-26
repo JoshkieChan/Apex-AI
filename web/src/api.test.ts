@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   AUTHORITY_CHECKS,
   DEV_PRINCIPALS,
+  approvalDetailLines,
+  canonicalPrincipal,
   bootstrapHint,
   allVerificationChecksPassed,
   authorityTaskBody,
@@ -17,11 +19,13 @@ import {
   isCardStale,
   isDuplicateAnswer,
   keepConversation,
+  networkErrorGuidance,
   responseText,
   summarizeRefusal,
   summarizeTask,
   tokenFromResponse,
   turnsFromConversation,
+  wrongPrincipal,
 } from "./api";
 
 describe("interaction request", () => {
@@ -330,5 +334,55 @@ describe("rc5 activation", () => {
     const check = AUTHORITY_CHECKS.find((item) => item.id === "mcp-fixture")!;
     expect(check.guidance).toContain("not a live MCP server");
     expect(check.request).toBe("Look up fixture record alpha");
+  });
+});
+
+describe("rc6 canonical principal and guards", () => {
+  it("prefers the token subject over a selected/display principal", () => {
+    expect(canonicalPrincipal("dev-registrar", "dev-user")).toBe("dev-user");
+    expect(canonicalPrincipal("dev-user", null)).toBe("dev-user");
+    expect(canonicalPrincipal(undefined, null)).toBeNull();
+  });
+
+  it("MCP card ran as canonical dev-user, so it is not stale on load", () => {
+    const card = summarizeTask(
+      { id: "t", status: "completed", outcome_kind: "executed", executions: [], verifications: [] },
+      "dev-user",
+    );
+    expect(card.ranAsPrincipal).toBe("dev-user");
+    expect(isCardStale(card, "dev-user", true)).toBe(false);
+  });
+
+  it("guards each check by its required principal; MCP is bootstrap-only", () => {
+    const byId = Object.fromEntries(AUTHORITY_CHECKS.map((check) => [check.id, check]));
+    expect(wrongPrincipal(byId.allowed, "dev-restricted")).toBe(true);
+    expect(wrongPrincipal(byId.allowed, "dev-user")).toBe(false);
+    expect(wrongPrincipal(byId.denied, "dev-user")).toBe(true);
+    expect(wrongPrincipal(byId.denied, "dev-denied")).toBe(false);
+    expect(wrongPrincipal(byId.approval, "dev-approver")).toBe(true);
+    expect(wrongPrincipal(byId.delegation, "dev-restricted")).toBe(true);
+    expect(wrongPrincipal(byId["mcp-fixture"], null)).toBe(false);
+  });
+
+  it("gives network-error guidance with API/CORS checks", () => {
+    const message = networkErrorGuidance(new Error("Failed to fetch"), "http://127.0.0.1:8000");
+    expect(message).toContain("127.0.0.1:8000");
+    expect(message).toContain("CORS");
+    expect(networkErrorGuidance(new Error("boom"), "http://x")).toBe("boom");
+  });
+
+  it("renders approval payload, hash, and expiry for review", () => {
+    const lines = approvalDetailLines({
+      id: "a",
+      capability_id: "archive.export",
+      status: "pending",
+      operation_hash: "abc123",
+      canonical_payload: { label: "team-archive" },
+      canonical_bindings: { source: "step-0" },
+      expires_at: "2026-12-27T00:00:00Z",
+    }).join("\n");
+    expect(lines).toContain("abc123");
+    expect(lines).toContain("team-archive");
+    expect(lines).toContain("2026-12-27");
   });
 });

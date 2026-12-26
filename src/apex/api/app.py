@@ -53,7 +53,16 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             session.commit()
     install_mcp_checks()
     install_connector_checks()
-    app = FastAPI(title="Apex AI", version=__version__)
+    production = resolved.environment == "production"
+    app = FastAPI(
+        title="Apex AI",
+        version=__version__,
+        # OpenAPI/Swagger/ReDoc are development aids; production does not
+        # expose the schema surface.
+        docs_url=None if production else "/docs",
+        redoc_url=None if production else "/redoc",
+        openapi_url=None if production else "/openapi.json",
+    )
     app.state.settings = resolved
     app.state.dev_token_mint_lock = threading.Lock()
     app.state.dev_token_mint_attempts = {}
@@ -79,7 +88,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         app.add_middleware(
             CORSMiddleware,
             allow_origins=origins,
-            allow_methods=["GET", "POST"],
+            allow_methods=["GET", "POST", "PATCH", "DELETE"],
             allow_headers=[
                 "Authorization",
                 "Content-Type",

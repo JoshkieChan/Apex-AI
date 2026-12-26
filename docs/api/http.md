@@ -24,14 +24,14 @@ Validation errors add `details` with `loc`, `msg`, and `type` only.
 | GET | `/v1/tasks/{id}` | owner | full task, plan, approvals, executions, verifications, events |
 | GET | `/v1/tasks/{id}/status` | owner | id, status, outcome, error |
 | POST | `/v1/tasks/{id}/cancel` | owner | cancel before execution |
-| GET | `/v1/approvals/{id}` | owner or approver | approval record |
+| GET | `/v1/approvals/{id}` | owner or in-scope approver | approval record; a scoped approver can read only approvals it could decide, otherwise 404 |
 | POST | `/v1/approvals/{id}/decision` | approver | approve or reject, then resume |
-| POST | `/v1/mcp/servers` | registrar | add the `fixture` server or a remote HTTP server; the response has no credential value |
+| POST | `/v1/mcp/servers` | registrar (owner) | add the `fixture` server or a remote HTTP server; re-adding the same key with a different endpoint/credential is 409; the response has no credential value |
 | POST | `/v1/mcp/servers/{server_key}/discover` | registrar | list tools; they stay unavailable |
-| GET | `/v1/mcp/tools` | registrar | discovered and registered tools, without connection secrets |
+| GET | `/v1/mcp/tools` | registrar (owner) | the caller's own discovered and registered tools, without connection secrets |
 | POST | `/v1/mcp/tools/{id}/register` | registrar | assign risk, permission, and verification kind |
 | POST | `/v1/mcp/tools/{id}/disable` | registrar | disable a registered tool |
-| POST | `/v1/mcp/tools/{id}/revoke` | registrar | revoke the tool and the server trust status |
+| POST | `/v1/mcp/tools/{id}/revoke` | registrar (owner) | revoke the tool, every sibling tool on the server, and the server trust status |
 | POST | `/v1/connections` | registrar | record an MCP, reference API, or reference device connection |
 | GET | `/v1/connections/{id}` | owner | connection metadata; no secret and no pairing code |
 | POST | `/v1/connections/{id}/authorize` | registrar | set connection scopes; this does not grant the caller a permission |
@@ -41,7 +41,8 @@ Validation errors add `details` with `loc`, `msg`, and `type` only.
 | POST | `/v1/connections/{id}/revoke` | registrar | revoke the connection without deleting audit rows |
 | POST | `/v1/connections/{id}/disconnect` | registrar | mark the connection degraded |
 | POST | `/v1/connections/{id}/health` | registrar | refresh health |
-| POST | `/v1/devices/{id}/pair` | registrar | pair with the one-time code |
+| POST | `/v1/devices/{id}/pair` | registrar | pair with the one-time code; the code expires 15 minutes after issue and is consumed on use, so it cannot pair again |
+| POST | `/v1/devices/{id}/pairing-code` | registrar | rotate the pairing code; the previous code stops working and the new code expires in 15 minutes |
 | GET | `/v1/devices/{id}` | owner | device metadata |
 | POST | `/v1/delegations` | bearer | one-hop delegation the caller already holds |
 | POST | `/v1/grants/revoke` | grant administrator | set a grant to deny and stamp `revoked_at` |
@@ -136,3 +137,31 @@ PNG, JPEG, and WebP are accepted. WAV and MPEG-1 Layer III are accepted. GIF, M4
 - 500 unexpected failure with a generic message
 
 A task can be created with 201 and still finish as `failed`, `uncertain`, or `awaiting_approval`. Read `status` on the body. Permission denial, rejected approval, and failed verification are task results, not HTTP 403 from the execution engine. `auth_mode` is `unconfigured`, `development`, or `bearer`.
+
+## Notes (rc6)
+
+- MCP administration is owner-scoped: discover/register/disable/revoke and
+  the tool list only affect servers owned by the caller. Rediscovery
+  disables previously registered tools the server no longer lists.
+- Secret references for remote MCP are allowlisted:
+  `env:APEX_MCP_*`, `file:MCP_*`, and `vault:apex/mcp/*`, with a denylist
+  for process-credential names (database, provider, bootstrap, Vault
+  token, signing, and similar). Older references such as `env:MCP_TOKEN`
+  or `vault:mcp` are rejected; rename them to the allowlisted forms.
+- Remote MCP verification is inconclusive without an independent
+  readback: the tool response alone does not verify the outcome, and it
+  is never compared against the in-process fixture store.
+- OpenAPI: `/docs`, `/redoc`, and `/openapi.json` are served in
+  development/test only. With `APEX_ENVIRONMENT=production` they are not
+  exposed (404). Operators should still place TLS, a proxy, and a rate
+  limit in front of the API.
+- CORS allows `GET`, `POST`, `PATCH`, and `DELETE` from explicitly
+  configured origins only.
+- The execution hold (M5 scope) stops new dispatch, including a
+  pre-dispatch recheck of hold, authority, delegation, approval, and
+  tool registration. It does not cancel in-flight or uncertain work.
+- Provisioning (M3) is operator/external configuration; there is no
+  self-service provisioning API. Fixture state (M6) is per-process:
+  the in-process MCP/reference fixtures are not shared across API and
+  worker processes. OIDC/JWKS (M8) is configured-issuer verification
+  tested with injected responses; no live identity provider is claimed.

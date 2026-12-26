@@ -892,11 +892,13 @@ def test_pre_dispatch_cleanup_failure_stays_observable(
         )
     finally:
         logger.removeHandler(handler)
-    assert failed.status_code == 500
-    assert failed.json()["error"] == "media_cleanup_failed"
-    assert "could not be deleted" in failed.json()["message"]
+    # The failure outcome was committed before cleanup, so cleanup failure
+    # does not mask it with a 500: the original error is returned, the
+    # tombstone stays for sweep() to retry, and the deferral is logged.
+    assert failed.status_code == 400
+    assert failed.json()["error"] == "invalid_request"
     assert path.is_file()
-    assert any("media cleanup failed" in message for message in captured)
+    assert any("media cleanup deferred" in message for message in captured)
     session.expire_all()
     row = session.scalars(
         select(InteractionRecord).where(InteractionRecord.error_code == "invalid_request")
@@ -973,9 +975,9 @@ def test_abandoned_reservation_can_be_retried(client: TestClient, session: Sessi
     row.status = "failed"
     row.error_code = "reserved"
     row.response_json = None
-    row.created_at = client.app.state.clock.now() - timedelta(
-        seconds=client.app.state.settings.lease_seconds + 1
-    )
+    original_created_at = row.created_at
+    row.lease_owner = "stale-owner"
+    row.lease_expires_at = client.app.state.clock.now() - timedelta(seconds=1)
     session.commit()
     recovered = client.post(
         "/v1/interactions",
@@ -985,6 +987,14 @@ def test_abandoned_reservation_can_be_retried(client: TestClient, session: Sessi
     assert recovered.status_code == 200, recovered.text
     assert recovered.json()["id"] == created.json()["id"]
     assert len(provider.turns) == before + 1
+    session.expire_all()
+    reclaimed = session.get(InteractionRecord, created.json()["id"])
+    assert reclaimed is not None
+    # Reclaim must not move created_at (conversation ordering) and must
+    # advance the fence epoch.
+    assert reclaimed.created_at == original_created_at
+    assert reclaimed.attempt == 2
+    assert reclaimed.lease_owner is None
 
 
 def test_fresh_reservation_is_not_stolen(client: TestClient, session: Session) -> None:
@@ -1077,7 +1087,8 @@ def test_expired_reservations_have_one_winner(tmp_path: Path) -> None:
         row.status = "failed"
         row.error_code = "reserved"
         row.response_json = None
-        row.created_at = datetime.now(UTC) - timedelta(seconds=settings.lease_seconds + 5)
+        row.lease_owner = "stale-owner"
+        row.lease_expires_at = datetime.now(UTC) - timedelta(seconds=5)
         db.commit()
     provider: MockModelProvider = client.app.state.provider
     started = threading.Event()
@@ -1116,6 +1127,85 @@ def test_expired_reservations_have_one_winner(tmp_path: Path) -> None:
     assert len(provider.turns) == 2
     client.__exit__(None, None, None)
     engine.dispose()
+
+
+def test_success_cleanup_failure_returns_stored_result_and_sweep_retries(
+    client: TestClient, session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    image_id = _upload(client, _png(1, 1), "cleanup.png")
+    root: Path = client.app.state.media_root
+    session.expire_all()
+    stored = session.get(MediaObject, image_id)
+    assert stored is not None
+    path = root / stored.storage_key
+    real_unlink = Path.unlink
+
+    def failing_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == path:
+            raise PermissionError("simulated cleanup failure")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+    created = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={
+            "idempotency_key": "cleanup-success",
+            "parts": [
+                {"kind": "text", "text": "describe"},
+                {"kind": "image", "media_id": image_id},
+            ],
+        },
+    )
+    # The outcome committed before cleanup, so the stored result is
+    # returned instead of a cleanup 500.
+    assert created.status_code == 200, created.text
+    assert path.is_file()
+    session.expire_all()
+    media = session.get(MediaObject, image_id)
+    assert media is not None and media.deleted_at is not None
+    monkeypatch.undo()
+    # The next submit sweeps and retries the tombstoned file.
+    again = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={"parts": [{"kind": "text", "text": "sweep"}]},
+    )
+    assert again.status_code == 200, again.text
+    assert not path.exists()
+
+
+def test_stale_fence_cannot_dispatch_or_overwrite(
+    client: TestClient, session: Session, tmp_path: Path
+) -> None:
+    from apex.interaction.service import InteractionService
+
+    created = client.post(
+        "/v1/interactions",
+        headers=auth(),
+        json={"idempotency_key": "fenced", "parts": [{"kind": "text", "text": "once"}]},
+    )
+    assert created.status_code == 200
+    row = session.get(InteractionRecord, created.json()["id"])
+    assert row is not None
+    service = InteractionService(
+        session,
+        client.app.state.clock,
+        client.app.state.settings,
+        client.app.state.provider,
+        tmp_path,
+    )
+    service._fence_owner = "stale-owner"
+    service._fence_attempt = 1
+    with pytest.raises(DomainError) as raised:
+        service._dispatch(row)
+    assert raised.value.code == "outcome_uncertain"
+    session.expire_all()
+    stored = session.get(InteractionRecord, created.json()["id"])
+    assert stored is not None
+    assert stored.status == "completed"
+    assert stored.error_code is None
+    assert stored.response_json is not None
 
 
 def _upload(client: TestClient, payload: bytes, name: str) -> str:

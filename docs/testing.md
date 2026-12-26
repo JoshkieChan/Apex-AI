@@ -1,4 +1,4 @@
-# Tester guide: v1.0.0rc5
+# Tester guide: v1.0.0rc6
 
 Apex AI is a provider-independent intelligence and execution runtime. A request
 becomes a typed intent, a plan limited to registered capabilities, an authority
@@ -6,24 +6,25 @@ decision, a controlled execution, and an independent verification. Model output
 cannot add a capability, skip approval, or mark a check passed. The default is
 deny.
 
-Prerequisites: Python 3.12 and [uv](https://docs.astral.sh/uv/); Node.js
+Prerequisites: Python 3.12 and [uv](https://docs.astral.sh/uv/); Node.js 22
 with npm only for the web UI, which runs in a second terminal while the API
 runs in the first. Port 8000 must be free — the demo/API binds
 `127.0.0.1:8000`. Budget about 5 minutes from clone to the authority checks
 on a cold machine; dependency downloads dominate.
 
-This guide is for evaluating the `1.0.0rc5` release candidate locally.
+This guide is for evaluating the `1.0.0rc6` release candidate locally.
 Starting from nothing:
 
 ```bash
 git clone https://github.com/JoshkieChan/Apex-AI.git
+cd Apex-AI && git checkout v1.0.0rc6
 cd Apex-AI
 uv sync
 uv run python scripts/apex_demo.py
 ```
 
 Repository: https://github.com/JoshkieChan/Apex-AI · Release:
-https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc5 ·
+https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6 ·
 Development guide:
 https://github.com/JoshkieChan/Apex-AI/blob/main/docs/development.md
 

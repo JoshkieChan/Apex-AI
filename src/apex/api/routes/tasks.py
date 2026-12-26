@@ -7,8 +7,10 @@ from typing import NoReturn
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
-from apex.api.deps import can_review_approvals, get_orchestrator, get_session, require_principal
+from apex.api.deps import get_clock, get_orchestrator, get_session, require_principal
 from apex.api.errors import ApiError
+from apex.authority.engine import AuthorityEngine
+from apex.clock import Clock
 from apex.contracts.schemas import (
     ApprovalDecisionRequest,
     ApprovalView,
@@ -17,7 +19,7 @@ from apex.contracts.schemas import (
     TaskView,
 )
 from apex.errors import DomainError
-from apex.persistence.models import Principal
+from apex.persistence.models import PlanStep, Principal
 from apex.persistence.repository import get_approval, get_task
 from apex.runtime.orchestrator import Orchestrator
 from apex.runtime.views import status_view
@@ -147,15 +149,24 @@ def get_one_approval(
     request: Request,
     principal: Principal = Depends(_principal),
     session: Session = Depends(get_session),
+    clock: Clock = Depends(get_clock),
 ) -> ApprovalView:
-    """Return an approval to its requester or to a principal who can decide approvals."""
+    """Return an approval to its requester or to an in-scope approver.
+
+    A scoped ``authority.approve`` grant (resource_scope naming a permission
+    or risk) can read only approvals it could decide, not every approval.
+    """
     response.headers["X-Request-ID"] = request.headers.get("X-Request-ID") or new_id()
     approval = get_approval(session, approval_id)
     task = get_task(session, approval.task_id) if approval is not None else None
     if approval is None or task is None:
         raise ApiError(404, "approval_not_found", "Approval not found.")
-    if task.principal_id != principal.id and not can_review_approvals(session, principal.id):
-        raise ApiError(404, "approval_not_found", "Approval not found.")
+    if task.principal_id != principal.id:
+        step = session.get(PlanStep, approval.plan_step_id)
+        if step is None or not AuthorityEngine(session).can_approve(
+            principal.id, step.permission_key, step.risk, clock.now()
+        ):
+            raise ApiError(404, "approval_not_found", "Approval not found.")
     from apex.runtime.views import task_view
 
     for item in task_view(session, task).approvals:

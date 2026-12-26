@@ -3,8 +3,10 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   AUTHORITY_CHECKS,
   DEV_PRINCIPALS,
+  approvalDetailLines,
   authorityTaskBody,
   bootstrapHint,
+  canonicalPrincipal,
   claimSubmit,
   decodeTokenClaims,
   delegationBody,
@@ -14,16 +16,19 @@ import {
   isCardStale,
   isDuplicateAnswer,
   keepConversation,
+  networkErrorGuidance,
   readError,
   responseText,
   summarizeRefusal,
   summarizeTask,
   tokenFromResponse,
   turnsFromConversation,
+  wrongPrincipal,
   type AuthorityCard,
   type AuthorityCheck,
   type ConversationTurn,
   type InputPart,
+  type TaskApproval,
   type TaskResponse,
 } from "./api";
 import { recordingToWav } from "./wav";
@@ -67,6 +72,9 @@ export function App() {
   const [pendingRequester, setPendingRequester] = useState("");
   const [approvalError, setApprovalError] = useState("");
   const [approvalNote, setApprovalNote] = useState("");
+  const [pendingApproval, setPendingApproval] = useState<TaskApproval | null>(null);
+  const [mintBusy, setMintBusy] = useState(false);
+  const [apiHealth, setApiHealth] = useState("checking…");
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const spokenUrl = useRef("");
@@ -76,6 +84,42 @@ export function App() {
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function probe() {
+      try {
+        const response = await fetch(`${apiBase}/health`);
+        const body = (await response.json().catch(() => ({}))) as {
+          status?: string;
+          version?: string;
+          schema_revision?: string;
+        };
+        if (!cancelled) {
+          setApiHealth(
+            response.ok
+              ? `API reachable at ${apiBase} — status ${body.status ?? "ok"}` +
+                  `${body.version ? `, version ${body.version}` : ""}` +
+                  `${body.schema_revision ? `, schema ${body.schema_revision}` : ""}.`
+              : `API at ${apiBase} answered HTTP ${response.status}; it may not be ready.`,
+          );
+        }
+      } catch {
+        if (!cancelled) {
+          setApiHealth(
+            `API not reachable at ${apiBase}. Start the demo/API ` +
+              "(uv run python scripts/apex_demo.py) and check CORS origins.",
+          );
+        }
+      }
+    }
+    void probe();
+    const timer = window.setInterval(() => void probe(), 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, []);
 
   const tokenExpired = token.length > 0 && tokenExpiresAt !== null && tokenExpiresAt <= now;
@@ -94,7 +138,16 @@ export function App() {
       setProviderInfo("");
     }
     const claims = decodeTokenClaims(value);
-    setLoadedPrincipal(value ? (knownPrincipal ?? claims.subject) : null);
+    const canonical = value ? canonicalPrincipal(knownPrincipal, claims.subject) : null;
+    if (canonical !== loadedPrincipal) {
+      // A pending approval belongs to the previous principal's run.
+      setPendingApprovalId("");
+      setPendingApproval(null);
+      setPendingRequester("");
+      setApprovalNote("");
+      setApprovalError("");
+    }
+    setLoadedPrincipal(canonical);
     setTokenExpiresAt(
       value ? (claims.expiresAt ?? (knownPrincipal ? Date.now() + 60 * 60 * 1000 : null)) : null,
     );
@@ -137,6 +190,7 @@ export function App() {
     const selected = principal;
     setTokenStatus("");
     setTokenError("");
+    setMintBusy(true);
     try {
       const minted = await mintToken(selected);
       saveToken(minted, selected);
@@ -149,11 +203,9 @@ export function App() {
           "The bootstrap value is held in memory only; forget it below when you are done.",
       );
     } catch (caught) {
-      setTokenError(
-        caught instanceof Error
-          ? caught.message
-          : "Could not mint a local dev token. Is the API running on loopback?",
-      );
+      setTokenError(networkErrorGuidance(caught, apiBase));
+    } finally {
+      setMintBusy(false);
     }
   }
 
@@ -218,6 +270,10 @@ export function App() {
     setAuthorityErrors((errors) => ({ ...errors, [check.id]: "" }));
     if (check.id === "approval") {
       setApprovalError("");
+      setPendingApprovalId("");
+      setPendingApproval(null);
+      setPendingRequester("");
+      setApprovalNote("");
     }
     try {
       if (check.id === "mcp-fixture") {
@@ -231,7 +287,11 @@ export function App() {
           server_key: "fixture",
           display_name: "In-process MCP fixture (not a live server)",
         });
-        if (!add.ok && add.status !== 400) throw new Error(await readError(add));
+        if (!add.ok) {
+          // No blanket 400 swallow: a conflict or validation error is shown
+          // as the server stated it.
+          throw new Error(await readError(add));
+        }
         const discover = await postAuthority("/v1/mcp/servers/fixture/discover", registrar, {});
         if (!discover.ok) throw new Error(await readError(discover));
         const discovered = (await discover.json()) as {
@@ -247,12 +307,20 @@ export function App() {
         if (!register.ok) throw new Error(await readError(register));
         const user = await mintToken("dev-user");
         saveToken(user, "dev-user");
+        setPrincipal("dev-user");
+        setTokenStatus(
+          "Token switched to dev-user for this check; the fixture tool was " +
+            "registered as dev-registrar. The principal select now shows dev-user.",
+        );
         const response = await postAuthority("/v1/tasks", user, authorityTaskBody(check));
         if (!response.ok) throw new Error(await readError(response));
         const task = (await response.json()) as TaskResponse;
         setAuthorityCards((cards) => ({
           ...cards,
-          [check.id]: summarizeTask(task, "dev-user (tool registered as dev-registrar)"),
+          [check.id]: {
+            ...summarizeTask(task, "dev-user"),
+            ranAs: "Ran as dev-user · tool registered as dev-registrar",
+          },
         }));
         return;
       }
@@ -287,10 +355,11 @@ export function App() {
         const approval = task.approvals?.find((item) => item.status === "pending");
         if (approval) {
           setPendingApprovalId(approval.id);
+          setPendingApproval(approval);
           setPendingRequester(ranAsPrincipal);
           const self = await postAuthority(`/v1/approvals/${approval.id}/decision`, token, {
             decision: "approved",
-            reason: "Approving my own export from the authority panel.",
+            reason: "Self-approval attempt from the authority panel (expected to be refused).",
           });
           const selfBody = (await self.json().catch(() => ({}))) as {
             error?: string;
@@ -307,7 +376,7 @@ export function App() {
     } catch (caught) {
       setAuthorityErrors((errors) => ({
         ...errors,
-        [check.id]: caught instanceof Error ? caught.message : "The authority check failed.",
+        [check.id]: networkErrorGuidance(caught, apiBase),
       }));
     } finally {
       setAuthorityBusy("");
@@ -332,7 +401,8 @@ export function App() {
         approverToken,
         {
           decision: "approved",
-          reason: "The archive label and source text were reviewed in the authority panel.",
+          reason:
+            "The approval payload, bindings, operation hash, and expiry shown in the authority panel were reviewed.",
         },
       );
       if (!decision.ok) {
@@ -352,6 +422,7 @@ export function App() {
           "different-principal approval mechanism. The task completed.",
       );
       setPendingApprovalId("");
+      setPendingApproval(null);
     } catch (caught) {
       setApprovalError(caught instanceof Error ? caught.message : "Approval failed.");
     } finally {
@@ -463,7 +534,7 @@ export function App() {
         }
       }
     } catch (caught) {
-      setChatError(caught instanceof Error ? caught.message : "The request failed.");
+      setChatError(networkErrorGuidance(caught, apiBase));
     } finally {
       sending.current = false;
       setBusy(false);
@@ -501,6 +572,12 @@ export function App() {
         outside the model. The default provider is a deterministic mock that echoes your input —
         the authority checks below, not the chat, are where decisions are visible.
       </p>
+      <p>
+        Scope: this is a local development tester UI for seeded principals, with a mock
+        provider by default. It is not a production admin console or chat product. The
+        authority checks below are the decision evidence; chat replies are not.
+      </p>
+      <p aria-live="polite">{apiHealth}</p>
       <section aria-label="Local dev token">
         <h2>1. Start here: enter the bootstrap value once</h2>
         <p>
@@ -535,8 +612,8 @@ export function App() {
             </select>
           </label>
           <div className="row">
-            <button type="submit" disabled={bootstrap.length === 0}>
-              Get local dev token
+            <button type="submit" disabled={bootstrap.length === 0 || mintBusy}>
+              {mintBusy ? "Minting…" : "Get local dev token"}
             </button>
             <button type="button" disabled={bootstrap.length === 0} onClick={forgetBootstrap}>
               Forget bootstrap
@@ -596,17 +673,37 @@ export function App() {
             : false;
           const delegationBlocked =
             check.id === "delegation" && loadedPrincipal === "dev-restricted";
+          const wrongLoaded = token.length > 0 && wrongPrincipal(check, loadedPrincipal);
+          const mcpBootstrapOnly = check.id === "mcp-fixture";
           return (
             <article key={check.id} className="authority-card">
               <h3>{check.title}</h3>
               <p>{check.guidance}</p>
               <button
                 type="button"
-                disabled={token.length === 0 || authorityBusy.length > 0 || delegationBlocked}
+                disabled={
+                  authorityBusy.length > 0 ||
+                  delegationBlocked ||
+                  wrongLoaded ||
+                  (mcpBootstrapOnly ? bootstrap.length === 0 : token.length === 0)
+                }
                 onClick={() => void runAuthorityCheck(check)}
               >
                 {authorityBusy === check.id ? "Running…" : `Run: ${check.title}`}
               </button>
+              {wrongLoaded && !delegationBlocked ? (
+                <p role="alert">
+                  This check must run as {check.requiredPrincipals.join(" or ")}, but the loaded
+                  token is {loadedLabel}. Load the right principal above first; running it as the
+                  wrong principal would prove the wrong thing.
+                </p>
+              ) : null}
+              {mcpBootstrapOnly && bootstrap.length === 0 ? (
+                <p role="alert">
+                  This check needs only the bootstrap value above: it mints dev-registrar to
+                  register the fixture tool, then switches the loaded token to dev-user.
+                </p>
+              ) : null}
               {delegationBlocked ? (
                 <p role="alert">
                   You are loaded as dev-restricted, the principal this check delegates to. A
@@ -652,6 +749,14 @@ export function App() {
                 <p className="error" role="alert">
                   {approvalError}
                 </p>
+              ) : null}
+              {check.id === "approval" && pendingApproval ? (
+                <div aria-live="polite">
+                  <p>
+                    <strong>Pending approval — review before approving:</strong>
+                  </p>
+                  <pre>{approvalDetailLines(pendingApproval).join("\n")}</pre>
+                </div>
               ) : null}
               {check.id === "approval" && pendingApprovalId ? (
                 <form onSubmit={(event) => void approveAsApprover(event)}>

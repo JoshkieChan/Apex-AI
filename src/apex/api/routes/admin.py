@@ -29,7 +29,7 @@ from apex.identity.tokens import AuthFailure, issue_dev_token
 from apex.logging_config import get_logger
 from apex.mcp.fixture import discover_fixture_tools
 from apex.mcp.registration import McpRegistrationService
-from apex.persistence.models import McpToolRecord, Principal
+from apex.persistence.models import McpServerRecord, McpToolRecord, Principal
 from apex.persistence.repository import get_grant, get_principal_by_key
 
 router = APIRouter(prefix="/v1", tags=["administration"])
@@ -191,7 +191,7 @@ def add_server(
             credential_ref=body.credential_ref,
         )
     except DomainError as exc:
-        raise ApiError(400, exc.code, exc.message) from exc
+        raise ApiError(_mcp_status(exc.code), exc.code, exc.message) from exc
     session.commit()
     return {"id": record.id, "server_key": record.server_key, "trust_status": record.trust_status}
 
@@ -207,7 +207,7 @@ def discover(
     _require_registrar(session, principal)
     service = McpRegistrationService(session, _registry(request), request.app.state.settings)
     try:
-        server = service._require_server(server_key)
+        server = service._require_server(server_key, owner_id=principal.id)
         if server.transport == "inprocess":
             tools = discover_fixture_tools()
         elif server.transport == "http":
@@ -216,7 +216,7 @@ def discover(
             tools = list_remote_tools(server, request.app.state.settings)
         else:
             raise DomainError("unsupported_server", "The MCP transport is not supported.")
-        saved = service.discover(server_key, tools, clock.now())
+        saved = service.discover(server_key, tools, clock.now(), actor_id=principal.id)
     except DomainError as exc:
         status = 404 if exc.code == "server_not_found" else 400
         raise ApiError(status, exc.code, exc.message) from exc
@@ -241,7 +241,12 @@ def list_tools(
     session: Session = Depends(get_session),
 ) -> dict[str, object]:
     _require_registrar(session, principal)
-    rows = session.scalars(select(McpToolRecord).order_by(McpToolRecord.tool_name))
+    rows = session.scalars(
+        select(McpToolRecord)
+        .join(McpServerRecord, McpToolRecord.server_id == McpServerRecord.id)
+        .where(McpServerRecord.owner_principal_id == principal.id)
+        .order_by(McpToolRecord.tool_name)
+    )
     return {
         "tools": [
             {
@@ -280,7 +285,7 @@ def register_tool(
             now=clock.now(),
         )
     except DomainError as exc:
-        raise ApiError(400, exc.code, exc.message) from exc
+        raise ApiError(_mcp_status(exc.code), exc.code, exc.message) from exc
     session.commit()
     return {
         "id": tool.id,
@@ -305,7 +310,7 @@ def disable_tool(
             session, _registry(request), request.app.state.settings
         ).disable(actor_id=principal.id, tool_id=tool_id, now=clock.now())
     except DomainError as exc:
-        raise ApiError(400, exc.code, exc.message) from exc
+        raise ApiError(_mcp_status(exc.code), exc.code, exc.message) from exc
     session.commit()
     return {"id": tool.id, "registration_state": tool.registration_state}
 
@@ -324,7 +329,7 @@ def revoke_tool(
             session, _registry(request), request.app.state.settings
         ).revoke(actor_id=principal.id, tool_id=tool_id, now=clock.now())
     except DomainError as exc:
-        raise ApiError(400, exc.code, exc.message) from exc
+        raise ApiError(_mcp_status(exc.code), exc.code, exc.message) from exc
     session.commit()
     return {"id": tool.id, "registration_state": tool.registration_state}
 
@@ -381,3 +386,11 @@ def _registry(request: Request) -> CapabilityRegistry:
     if not isinstance(registry, CapabilityRegistry):
         raise ApiError(500, "internal_error", "The capability registry is unavailable.")
     return registry
+
+
+def _mcp_status(code: str) -> int:
+    return {
+        "conflict": 409,
+        "server_not_found": 404,
+        "tool_not_found": 404,
+    }.get(code, 400)

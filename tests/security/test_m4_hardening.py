@@ -89,10 +89,10 @@ def test_production_refuses_env_secrets_when_an_external_provider_is_required() 
 
 
 def test_env_provider_resolves_without_storing_the_value(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MCP_TOKEN", "local-test-token")
+    monkeypatch.setenv("APEX_MCP_TOKEN", "local-test-token")
     provider = build_secret_provider(Settings(_env_file=None, require_external_secrets=False))
     assert isinstance(provider, EnvSecretProvider)
-    assert provider.resolve("env:MCP_TOKEN") == "local-test-token"
+    assert provider.resolve("env:APEX_MCP_TOKEN") == "local-test-token"
 
 
 def test_remote_tool_without_a_local_read_stays_inconclusive(

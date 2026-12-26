@@ -484,10 +484,23 @@ def test_restart_hydration_keeps_a_disconnected_device_unavailable(
     assert after_execution["available"] is False
     assert after_execution["label"] != "west"
 
-    repaired = client.post(
+    # The original pairing code was consumed by the first pairing; it
+    # cannot pair again. Rotate for a fresh code, then re-pair.
+    replayed = client.post(
         f"/v1/devices/{device_id}/pair",
         headers=auth("dev-registrar"),
         json={"pairing_code": pairing_code},
+    )
+    assert replayed.status_code == 403
+    rotated = client.post(
+        f"/v1/devices/{device_id}/pairing-code",
+        headers=auth("dev-registrar"),
+    )
+    assert rotated.status_code == 200, rotated.text
+    repaired = client.post(
+        f"/v1/devices/{device_id}/pair",
+        headers=auth("dev-registrar"),
+        json={"pairing_code": rotated.json()["pairing_code"]},
     )
     assert repaired.status_code == 200, repaired.text
     assert repaired.json()["pairing_state"] == "paired"

@@ -6,6 +6,7 @@ from datetime import UTC
 from typing import Any
 
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,7 +19,7 @@ from apex.errors import AdvanceYield, DomainError
 from apex.execution.limits import run_bounded
 from apex.execution.resolve import resolve_bindings
 from apex.logging_config import get_logger
-from apex.operations.controls import claim_execution_slot
+from apex.operations.controls import claim_execution_slot, execution_suspended
 from apex.persistence.models import Approval, Delegation, Execution, PlanStep
 from apex.persistence.repository import executions_for_step, succeeded_execution
 from apex.runtime_ids import canonical_json, new_id
@@ -181,8 +182,8 @@ class ExecutionEngine:
             started_at=now,
             finished_at=None,
         )
-        if approval is not None:
-            approval.consumed_at = now
+        # The approval is consumed only in the pre-dispatch commit below,
+        # after the recheck, so a pre-dispatch failure does not burn it.
         self._session.add(record)
         try:
             self._session.commit()
@@ -200,11 +201,16 @@ class ExecutionEngine:
         project_token = bind_project(None if task is None else task.project_key)
         try:
             try:
-                from apex.connectors.hydration import bind_execution_ceiling
-
-                bind_execution_ceiling(self._session, spec.id)
-                record.outcome_certainty = "possibly_sent"
-                self._session.commit()
+                spec = self._pre_dispatch_recheck(
+                    task_id=task_id,
+                    principal_id=principal_id,
+                    step=step,
+                    approval=approval,
+                    operation_hash=operation_hash,
+                    delegation_id=delegation_id,
+                    payload=payload,
+                    record=record,
+                )
                 raw = run_bounded(spec.adapter, payload, spec.timeout_seconds)
                 output = spec.output_model.model_validate(raw)
             except DomainError as exc:
@@ -225,6 +231,131 @@ class ExecutionEngine:
             return record
         finally:
             reset_project(project_token)
+
+    def _pre_dispatch_recheck(
+        self,
+        *,
+        task_id: str,
+        principal_id: str,
+        step: PlanStep,
+        approval: Approval | None,
+        operation_hash: str,
+        delegation_id: str | None,
+        payload: dict[str, Any],
+        record: Execution,
+    ) -> Any:
+        """Re-verify everything that could have changed since planning.
+
+        Runs after the execution row is reserved and immediately before the
+        adapter is handed the payload: hold, registry/tool registration,
+        authority, delegation scope, and approval are all re-read from
+        current state. The hold row lock is held through the commit that
+        marks the attempt possibly_sent and consumes the approval, so a
+        hold/revoke committed before that commit blocks dispatch, and a
+        failure here is pre-dispatch (approval not burned).
+        """
+        from apex.connectors.hydration import bind_execution_ceiling
+        from apex.persistence.models import (
+            Connection,
+            ConnectionOperation,
+            McpServerRecord,
+            McpToolRecord,
+        )
+
+        self._session.expire_all()
+        spec = self._registry.get(step.capability_id)
+        if spec is None or not spec.available:
+            raise DomainError(
+                "unregistered_capability",
+                "The operation names a capability that is not registered.",
+                dispatched=False,
+            )
+        if step.schema_hash and spec.schema_hash and step.schema_hash != spec.schema_hash:
+            raise DomainError(
+                "schema_changed",
+                "The capability schema changed after this operation was planned.",
+                dispatched=False,
+            )
+        if step.capability_version and step.capability_version != spec.version:
+            raise DomainError(
+                "schema_changed",
+                "The capability version changed after this operation was planned.",
+                dispatched=False,
+            )
+        tool = self._session.scalar(
+            select(McpToolRecord).where(McpToolRecord.capability_id == spec.id)
+        )
+        if tool is not None:
+            server = self._session.get(McpServerRecord, tool.server_id)
+            if (
+                tool.registration_state != "registered"
+                or not tool.available
+                or server is None
+                or server.trust_status != "reviewed"
+            ):
+                raise DomainError(
+                    "unregistered_capability",
+                    "The tool registration is no longer active.",
+                    dispatched=False,
+                )
+        else:
+            operation = self._session.scalar(
+                select(ConnectionOperation).where(ConnectionOperation.capability_id == spec.id)
+            )
+            if operation is not None:
+                connection = self._session.get(Connection, operation.connection_id)
+                if (
+                    operation.registration_state != "registered"
+                    or not operation.available
+                    or connection is None
+                    or connection.state != "active"
+                    or (
+                        connection.expires_at is not None
+                        and ensure_aware(connection.expires_at) <= self._clock.now()
+                    )
+                ):
+                    raise DomainError(
+                        "unregistered_capability",
+                        "The operation registration is no longer active.",
+                        dispatched=False,
+                    )
+        if not claim_execution_slot(self._session) or execution_suspended(self._session):
+            raise DomainError(
+                "execution_suspended",
+                "New capability execution is suspended.",
+                dispatched=False,
+            )
+        decision = self._authority.evaluate(
+            principal_id,
+            spec.permission_key,
+            now=self._clock.now(),
+            delegation_id=delegation_id,
+            risk=spec.risk.value,
+        )
+        if decision == Decision.deny:
+            raise DomainError(
+                "permission_denied",
+                "The principal is not allowed to use this capability.",
+                dispatched=False,
+            )
+        consume = False
+        if decision == Decision.require_approval:
+            self._require_matching_approval(approval, step, operation_hash)
+            if approval is not None and approval.consumed_at is not None:
+                raise DomainError(
+                    "approval_replayed", "This approval was already used.", dispatched=False
+                )
+            consume = approval is not None
+        if delegation_id:
+            self._enforce_delegation_scope(
+                principal_id, delegation_id, spec.resource_fields, payload
+            )
+        bind_execution_ceiling(self._session, spec.id)
+        record.outcome_certainty = "possibly_sent"
+        if consume and approval is not None:
+            approval.consumed_at = self._clock.now()
+        self._session.commit()
+        return spec
 
     def _enforce_delegation_scope(
         self,
@@ -336,6 +467,12 @@ class ExecutionEngine:
             self._session.commit()
             return
         if exc.dispatched is False:
+            # Pre-dispatch failure: the approval was not used to send
+            # anything, so it is not burned and may authorize a retry.
+            if record.approval_id:
+                approval = self._session.get(Approval, record.approval_id)
+                if approval is not None and approval.consumed_at is not None:
+                    approval.consumed_at = None
             record.status = ExecutionStatus.failed.value
             record.outcome_certainty = "not_sent"
             record.error_code = exc.code

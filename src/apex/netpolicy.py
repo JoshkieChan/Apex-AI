@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import time
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
@@ -22,14 +23,23 @@ def validate_remote_url(
     allow_local_fixture: bool,
     resolver: Resolver | None = None,
 ) -> str:
-    """Return the URL when it satisfies the trust policy. Reject everything else."""
-    parts = urlsplit(url)
-    if parts.username or parts.password or parts.fragment:
+    """Return the URL when it satisfies the trust policy. Reject everything else.
+
+    A malformed URL (bad port, bad IPv6 literal) is a client error, not a
+    500: every parse failure becomes ``endpoint_rejected``.
+    """
+    try:
+        parts = urlsplit(url)
+        username = parts.username
+        password = parts.password
+        host = parts.hostname
+        port = parts.port
+    except ValueError as exc:
+        raise DomainError("endpoint_rejected", "The endpoint URL is not acceptable.") from exc
+    if username or password or parts.fragment:
         raise DomainError("endpoint_rejected", "The endpoint URL is not acceptable.")
-    host = parts.hostname
-    if not host or parts.path is None:
+    if not host or parts.path is None or any(char.isspace() for char in url):
         raise DomainError("endpoint_rejected", "The endpoint URL is not acceptable.")
-    port = parts.port
     local_ok = _local_exception(settings, allow_local_fixture=allow_local_fixture)
     if parts.scheme == "https":
         pass
@@ -146,25 +156,48 @@ def fetch_bounded(
         allow_loopback=local_ok,
         resolver=resolver,
     )
+    # Total deadline across connect/read, not just per-operation timeouts:
+    # a slow-drip response cannot hold the caller past timeout_seconds.
+    deadline = time.monotonic() + timeout_seconds
     try:
-        with httpx.Client(
-            transport=transport,
-            timeout=timeout_seconds,
-            follow_redirects=False,
-            trust_env=False,
-        ) as client:
-            response = client.get(url)
+        with (
+            httpx.Client(
+                transport=transport,
+                timeout=timeout_seconds,
+                follow_redirects=False,
+                trust_env=False,
+            ) as client,
+            client.stream("GET", url) as response,
+        ):
+            if response.is_redirect or response.status_code in range(300, 400):
+                raise DomainError("endpoint_rejected", "The endpoint redirected the request.")
+            if response.status_code != 200:
+                raise DomainError("endpoint_rejected", "The endpoint rejected the request.")
+            declared = response.headers.get("content-length")
+            if declared is not None:
+                try:
+                    if int(declared) > max_bytes:
+                        raise DomainError(
+                            "endpoint_rejected", "The endpoint response is too large."
+                        )
+                except ValueError:
+                    pass
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in response.iter_bytes():
+                if time.monotonic() > deadline:
+                    raise DomainError("endpoint_timeout", "The endpoint did not respond in time.")
+                total += len(chunk)
+                if total > max_bytes:
+                    raise DomainError("endpoint_rejected", "The endpoint response is too large.")
+                chunks.append(chunk)
+            body = b"".join(chunks)
+    except DomainError:
+        raise
     except httpx.TimeoutException as exc:
         raise DomainError("endpoint_timeout", "The endpoint did not respond in time.") from exc
     except httpx.HTTPError as exc:
         raise DomainError("endpoint_rejected", "The endpoint could not be reached.") from exc
-    if response.is_redirect or response.status_code in range(300, 400):
-        raise DomainError("endpoint_rejected", "The endpoint redirected the request.")
-    if response.status_code != 200:
-        raise DomainError("endpoint_rejected", "The endpoint rejected the request.")
-    body = response.content
-    if len(body) > max_bytes:
-        raise DomainError("endpoint_rejected", "The endpoint response is too large.")
     after = resolve_host(host, port, resolver)
     if set(after) != set(before):
         raise DomainError("endpoint_rejected", "The endpoint address changed during the request.")
@@ -191,11 +224,15 @@ def _literal_ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | N
 def _blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allow_loopback: bool) -> bool:
     if allow_loopback and ip.is_loopback:
         return False
-    return bool(
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+    # ``not is_global`` also blocks CGNAT shared address space
+    # (100.64.0.0/10), documentation/benchmark ranges, and other
+    # special-purpose addresses that ``is_private`` alone misses.
+    # IPv4-mapped/6to4/Teredo IPv6 forms report is_global for the wrapper,
+    # so judge the embedded IPv4 address instead.
+    if isinstance(ip, ipaddress.IPv6Address):
+        embedded = ip.ipv4_mapped or ip.sixtofour
+        if embedded is not None:
+            return _blocked(embedded, allow_loopback=allow_loopback)
+        if ip.teredo is not None:
+            return True
+    return not ip.is_global

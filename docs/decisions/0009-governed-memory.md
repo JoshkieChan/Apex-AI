@@ -16,3 +16,5 @@ Deletion is logical. Rows, revisions, and events remain. Production readiness fo
 - Remote MCP reconciliation is still inconclusive when the only evidence would be the remote server's own response.
 - Env secret references remain the only secret provider. Requiring an external provider in production fails startup.
 - Development token issuance rejects proxy headers and still must not be exposed through a shared proxy.
+
+> Supersession note (rc6): schema/readiness revision is now `0010_rc6_hardening`. Secret providers are env/file/vault with the MCP secret-reference allowlist. Forget includes superseded/expired/candidate memories, and purge removes terminal (deleted/superseded/expired) content past retention, leaving a content-free tombstone; backups/WAL are not erased.

@@ -347,7 +347,14 @@ def main() -> int:
     )
     process: subprocess.Popen[bytes] | None = None
     if api_healthy():
-        print("API already running on http://127.0.0.1:8000; reusing it.")
+        # Refuse reuse: an already-running API may belong to another
+        # checkout/configuration, and this script's bootstrap/token would
+        # not match it. Port 8000 must be free, as the docs state.
+        raise SystemExit(
+            "An API is already answering on http://127.0.0.1:8000. "
+            "Stop that process first; the demo does not reuse a running API "
+            "because its configuration and bootstrap value may differ."
+        )
     else:
         process = subprocess.Popen(  # noqa: S603 - fixed argv, local demo API
             [sys.executable, "-m", "apex.api.cli"],
@@ -367,7 +374,7 @@ def main() -> int:
     print()
     print("Apex local demo is running. The default provider is a deterministic mock.")
     print()
-    print("Canonical next step — the one first path (needs Node.js, second terminal):")
+    print("Canonical next step — the one first path (needs Node.js 22, second terminal):")
     print("  1. Start the web UI:  cd web && npm ci && npm run dev")
     print("  2. Open http://127.0.0.1:5173 (or the URL Vite prints).")
     print("  3. In '1. Start here', enter the bootstrap value from")
@@ -382,9 +389,6 @@ def main() -> int:
     print("The same authority checks via curl are in docs/testing.md; its")
     print("BOOTSTRAP= line takes that same .env value.")
     print()
-    if process is None:
-        print("The API was already running, so this script will not stop it.")
-        return 0
     print("Press Ctrl-C to stop the API.")
     try:
         process.wait()

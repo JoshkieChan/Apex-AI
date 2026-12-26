@@ -13,18 +13,54 @@ import httpx
 from apex.config import Settings
 from apex.errors import DomainError
 
-_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
-_VAULT_PATH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./-]{0,127}$")
+# A stored reference may only name an MCP credential, never a process
+# credential (database, provider key, bootstrap, signing key, Vault token).
+# The prefix allowlist is the boundary; the denylist catches a sensitive
+# name smuggled under an allowed prefix.
+_ENV_NAME = re.compile(r"^APEX_MCP_[A-Z0-9_]{1,55}$")
+_FILE_NAME = re.compile(r"^MCP_[A-Z0-9_]{1,59}$")
+_VAULT_PATH = re.compile(r"^apex/mcp/[A-Za-z0-9][A-Za-z0-9_./-]{0,100}$")
+_DENIED_MARKERS = (
+    "DATABASE",
+    "PASSWORD",
+    "PASSWD",
+    "PRIVATE",
+    "BOOTSTRAP",
+    "OPENAI",
+    "ANTHROPIC",
+    "VAULT_TOKEN",
+    "AUTH_",
+    "SIGNING",
+    "POSTGRES",
+    "DEV_TOKEN",
+)
+_MAX_SECRET_BYTES = 65_536
 
 
 def validate_secret_reference(reference: str) -> str:
-    """Accept env:, file:, or vault: references and reject a raw secret."""
+    """Accept only MCP-scoped env:/file:/vault: references; reject raw secrets.
+
+    Allowed: ``env:APEX_MCP_*``, ``file:MCP_*``, ``vault:apex/mcp/*``.
+    Anything else -- including a reference to a process credential such as
+    the database password or a provider key -- is rejected, so a registrar
+    cannot point a remote MCP server at Apex's own secrets and have the
+    value sent as its bearer token.
+    """
     kind, _, name = reference.partition(":")
-    if kind == "env" and _NAME.fullmatch(name):
+    upper = name.upper()
+    if any(marker in upper for marker in _DENIED_MARKERS):
+        raise DomainError("invalid_secret_reference", "The credential reference is not valid.")
+    if kind == "env" and _ENV_NAME.fullmatch(name):
         return reference
-    if kind == "file" and _NAME.fullmatch(name):
+    if kind == "file" and _FILE_NAME.fullmatch(name):
         return reference
-    if kind == "vault" and _VAULT_PATH.fullmatch(name) and ".." not in name:
+    if (
+        kind == "vault"
+        and _VAULT_PATH.fullmatch(name)
+        and ".." not in name
+        and "//" not in name
+        and not name.endswith(("/", "."))
+    ):
         return reference
     raise DomainError("invalid_secret_reference", "The credential reference is not valid.")
 
@@ -83,8 +119,14 @@ class FileSecretProvider:
         if root not in path.parents:
             raise DomainError("invalid_secret_reference", "The credential reference is not valid.")
         try:
-            value = path.read_text(encoding="utf-8").strip()
-        except OSError as exc:
+            with path.open("rb") as handle:
+                raw = handle.read(_MAX_SECRET_BYTES + 1)
+            if len(raw) > _MAX_SECRET_BYTES:
+                raise DomainError(
+                    "secret_unavailable", "The referenced credential is not available."
+                )
+            value = raw.decode("utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
             raise DomainError(
                 "secret_unavailable", "The referenced credential is not available."
             ) from exc
@@ -130,16 +172,37 @@ class VaultSecretProvider:
         if not token or not self._address:
             raise DomainError("secret_unavailable", "The referenced credential is not available.")
         url = f"{self._address}/v1/{self._mount}/data/{path}"
+        deadline = time.monotonic() + 5.0
         try:
-            response = self._client.get(url, headers={"X-Vault-Token": token})
+            with self._client.stream("GET", url, headers={"X-Vault-Token": token}) as response:
+                if response.status_code != 200:
+                    raise DomainError(
+                        "secret_unavailable", "The referenced credential is not available."
+                    )
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in response.iter_bytes():
+                    if time.monotonic() > deadline:
+                        raise DomainError(
+                            "secret_unavailable",
+                            "The referenced credential is not available.",
+                        )
+                    total += len(chunk)
+                    if total > _MAX_SECRET_BYTES:
+                        raise DomainError(
+                            "secret_unavailable",
+                            "The referenced credential is not available.",
+                        )
+                    chunks.append(chunk)
+                body = b"".join(chunks)
         except httpx.HTTPError as exc:
             raise DomainError(
                 "secret_unavailable", "The referenced credential is not available."
             ) from exc
-        if response.status_code != 200:
-            raise DomainError("secret_unavailable", "The referenced credential is not available.")
         try:
-            value = str(response.json()["data"]["data"]["value"])
+            import json
+
+            value = str(json.loads(body)["data"]["data"]["value"])
         except (KeyError, TypeError, ValueError) as exc:
             raise DomainError(
                 "secret_unavailable", "The referenced credential is not available."

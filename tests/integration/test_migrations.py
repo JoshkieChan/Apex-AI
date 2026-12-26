@@ -104,7 +104,7 @@ def test_fresh_postgres_upgrades_downgrades_and_runs_a_goal(
         goal_columns = {column["name"] for column in inspector.get_columns("goals")}
         assert {"lease_owner", "lease_expires_at", "recovery_attempts"} <= goal_columns
         version = engine.connect().execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert version == "0009_controls"
+        assert version == "0010_rc6_hardening"
         engine.dispose()
         application = create_app(
             settings=Settings(

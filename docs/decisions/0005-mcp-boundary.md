@@ -15,3 +15,5 @@ A partial JSON-RPC client that executes every listed tool would violate the regi
 ## Consequences
 
 Documentation and the status page must keep saying that MCP interoperability is remaining work. A2A is out of scope until a separate decision.
+
+> Supersession note (rc6): remote Streamable HTTP MCP now exists for an explicitly registered, owner-scoped server. Discovery still does not register or execute a tool, and remote verification without independent readback is inconclusive.

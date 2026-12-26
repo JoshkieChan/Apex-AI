@@ -37,7 +37,7 @@ def test_remote_registration_rejects_untrusted_destinations(client: TestClient) 
             "display_name": "Remote",
             "transport": "http",
             "endpoint": "https://10.1.2.3/mcp",
-            "credential_ref": "env:MCP_TOKEN",
+            "credential_ref": "env:APEX_MCP_TOKEN",
         },
     )
     assert private.status_code == 400
@@ -58,7 +58,7 @@ def test_remote_registration_rejects_untrusted_destinations(client: TestClient) 
 def test_secret_reference_is_not_the_secret(
     client: TestClient, session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("MCP_TOKEN", "super-secret-token")
+    monkeypatch.setenv("APEX_MCP_TOKEN", "super-secret-token")
     created = client.post(
         "/v1/mcp/servers",
         headers=auth("dev-registrar"),
@@ -67,14 +67,14 @@ def test_secret_reference_is_not_the_secret(
             "display_name": "Remote",
             "transport": "http",
             "endpoint": "https://1.1.1.1/mcp",
-            "credential_ref": "env:MCP_TOKEN",
+            "credential_ref": "env:APEX_MCP_TOKEN",
         },
     )
     assert created.status_code == 200
     body = created.text
     assert "super-secret-token" not in body
     stored = session.query(McpServerRecord).filter_by(server_key="remote").one()
-    assert stored.credential_ref == "env:MCP_TOKEN"
+    assert stored.credential_ref == "env:APEX_MCP_TOKEN"
     assert stored.endpoint == "https://1.1.1.1/mcp"
     assert "super-secret-token" not in (stored.credential_ref or "")
 
@@ -84,7 +84,7 @@ def test_local_fixture_serves_discovery_without_granting_execution(
 ) -> None:
     url, ca = _start_https_fixture(tmp_path)
     monkeypatch.setenv("APEX_MCP_CA_FILE", str(ca))
-    monkeypatch.setenv("MCP_TOKEN", "fixture-secret")
+    monkeypatch.setenv("APEX_MCP_TOKEN", "fixture-secret")
     settings = Settings(
         _env_file=None,
         environment="test",
@@ -111,7 +111,7 @@ def test_local_fixture_serves_discovery_without_granting_execution(
                 "display_name": "Remote fixture",
                 "transport": "http",
                 "endpoint": url,
-                "credential_ref": "env:MCP_TOKEN",
+                "credential_ref": "env:APEX_MCP_TOKEN",
             },
         )
         assert created.status_code == 200
@@ -145,7 +145,11 @@ def test_local_fixture_serves_discovery_without_granting_execution(
         )
         assert executed.status_code == 201
         payload = executed.json()
-        assert payload["status"] == "completed", payload.get("error")
+        # Remote MCP has no independent readback, so verification is
+        # inconclusive (not a fixture-store comparison) and the task does
+        # not claim completion.
+        assert payload["status"] == "uncertain", payload.get("error")
+        assert payload["verifications"][0]["status"] == "inconclusive"
 
 
 def test_certificate_failure_and_rebinding(tmp_path: Path) -> None:

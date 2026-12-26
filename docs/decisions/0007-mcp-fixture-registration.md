@@ -15,3 +15,5 @@ A custom JSON-RPC client would drift from the protocol. A remote transport is un
 ## Consequences
 
 Only the server key `fixture` can be added. Other transports remain deferred. ADR 0005's review helper remains for unregistered descriptors and still refuses automatic registration.
+
+> Supersession note (rc6): registration is no longer fixture-only. Remote HTTP servers can be registered by their owner under the secret-reference allowlist and egress policy; omitted tools are disabled on rediscovery and revoke quiesces sibling tools. Remote verification is inconclusive without readback.

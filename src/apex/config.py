@@ -126,14 +126,14 @@ class Settings(BaseSettings):
 
     dev_auth_enabled: bool = False
     seed_dev_principals: bool = False
-    log_level: str = "INFO"
+    log_level: str = Field(default="INFO", pattern=r"^(DEBUG|INFO|WARNING|ERROR|CRITICAL)$")
     model_provider: Literal["mock", "openai", "anthropic"] = "mock"
-    instance_id: str = _PROCESS_INSTANCE_ID
-    lease_seconds: int = 60
-    approval_ttl_hours: int = 24
-    max_task_attempts: int = 3
-    request_timeout_seconds: float = 30.0
-    worker_interval_seconds: float = 5.0
+    instance_id: str = Field(default=_PROCESS_INSTANCE_ID, max_length=64)
+    lease_seconds: int = Field(default=60, ge=5, le=3600)
+    approval_ttl_hours: int = Field(default=24, ge=1, le=24 * 30)
+    max_task_attempts: int = Field(default=3, ge=1, le=10)
+    request_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    worker_interval_seconds: float = Field(default=5.0, gt=0, le=3600)
     worker_health_port: int = Field(default=8001, ge=0, le=65535)
     worker_shutdown_seconds: float = Field(default=20, ge=1, le=300)
     defer_goal_execution: bool = False
@@ -174,30 +174,31 @@ class Settings(BaseSettings):
     auth_public_key_pem: str = ""
     auth_private_key_pem: str = ""
     auth_jwks_url: str = ""
-    auth_jwks_refresh_seconds: int = 30
-    auth_jwks_cache_seconds: int = 300
-    auth_jwks_timeout_seconds: float = 2.0
-    auth_jwks_max_bytes: int = 65_536
+    auth_jwks_refresh_seconds: int = Field(default=30, ge=0, le=3600)
+    auth_jwks_cache_seconds: int = Field(default=300, ge=0, le=86_400)
+    auth_jwks_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+    auth_jwks_max_bytes: int = Field(default=65_536, ge=64, le=1_000_000)
     auth_jwks_allow_http_fixture: bool = False
     dev_token_issuance: bool = False
     dev_token_bootstrap: str = ""
     mcp_allow_local_fixture: bool = False
-    mcp_timeout_seconds: float = 5.0
-    mcp_max_bytes: int = 1_000_000
-    memory_context_budget: int = 2000
-    task_memory_ttl_hours: int = 168
+    mcp_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    mcp_max_bytes: int = Field(default=1_000_000, ge=1024, le=10_000_000)
+    memory_context_budget: int = Field(default=2000, ge=0, le=100_000)
+    task_memory_ttl_hours: int = Field(default=168, ge=1, le=24 * 365)
     secret_provider: Literal["env", "file", "vault"] = "env"  # noqa: S105
     secret_dir: str = ""
     vault_addr: str = ""
     vault_token_env: str = "APEX_VAULT_TOKEN"  # noqa: S105
     vault_mount: str = "secret"
-    secret_cache_seconds: int = 30
+    secret_cache_seconds: int = Field(default=30, ge=0, le=3600)
     require_external_secrets: bool = False
     memory_purge_after_hours: int = Field(default=24, ge=0, le=24 * 365)
     backup_retention_days: int = Field(default=30, ge=1, le=3650)
     max_goal_subtasks: int = Field(default=8, ge=1, le=32)
     max_plan_revisions: int = Field(default=3, ge=1, le=8)
     max_agent_invocations: int = Field(default=12, ge=1, le=32)
+    # Goal wave size (ready subtasks per wave); execution is sequential.
     max_goal_concurrency: int = Field(default=2, ge=1, le=4)
     max_goal_recoveries: int = Field(default=3, ge=1, le=8)
     max_goals_per_recovery: int = Field(default=4, ge=1, le=16)

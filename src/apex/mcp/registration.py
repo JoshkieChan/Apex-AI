@@ -122,6 +122,9 @@ class McpRegistrationService:
                 )
             )
             if owned_bound is not None:
+                self._require_same_server(
+                    owned_bound, server_key, transport, endpoint, credential_ref
+                )
                 return owned_bound
             taken = self._session.scalar(
                 select(McpServerRecord).where(McpServerRecord.server_key == server_key)
@@ -135,6 +138,7 @@ class McpRegistrationService:
                 )
             )
             if existing is not None:
+                self._require_same_server(existing, server_key, transport, endpoint, credential_ref)
                 return existing
             taken = self._session.scalar(
                 select(McpServerRecord).where(McpServerRecord.server_key == server_key)
@@ -160,9 +164,17 @@ class McpRegistrationService:
         return record
 
     def discover(
-        self, server_key: str, tools: list[dict[str, Any]], now: datetime
+        self,
+        server_key: str,
+        tools: list[dict[str, Any]],
+        now: datetime,
+        *,
+        actor_id: str | None = None,
     ) -> list[McpToolRecord]:
-        server = self._require_server(server_key)
+        server = self._require_server(server_key, owner_id=actor_id)
+        names = [str(tool.get("name", "")) for tool in tools]
+        if len(names) != len(set(names)) or any(not name for name in names):
+            raise DomainError("invalid_schema", "A discovered tool name is not valid.")
         saved: list[McpToolRecord] = []
         for tool in tools:
             name = str(tool.get("name", ""))
@@ -217,6 +229,18 @@ class McpRegistrationService:
                 row.schema_hash = _digest(schema)
                 row.updated_at = now
             saved.append(row)
+        # A tool the server no longer lists is omitted, not still trusted:
+        # disable it so a stale registration cannot keep executing.
+        for row in self._session.scalars(
+            select(McpToolRecord).where(McpToolRecord.server_id == server.id)
+        ).all():
+            if row.tool_name in names or row.registration_state == "revoked":
+                continue
+            if row.registration_state in {"registered", "discovered", "schema_changed"}:
+                row.registration_state = "disabled"
+                row.available = False
+                row.updated_at = now
+                self._registry.disable(row.capability_id)
         server.trust_status = "reviewed"
         server.last_validated_at = now
         server.updated_at = now
@@ -237,7 +261,9 @@ class McpRegistrationService:
         if tool is None or tool.registration_state == "revoked":
             raise DomainError("tool_not_found", "The discovered tool is not available to register.")
         server = self._session.get(McpServerRecord, tool.server_id)
-        if server is None or server.trust_status != "reviewed":
+        if server is None or server.owner_principal_id != actor_id:
+            raise DomainError("tool_not_found", "The discovered tool is not available to register.")
+        if server.trust_status != "reviewed":
             raise DomainError("server_unreviewed", "The MCP server has not been reviewed.")
         from apex.connectors.catalog import mcp_policy
 
@@ -278,6 +304,7 @@ class McpRegistrationService:
         tool = self._session.get(McpToolRecord, tool_id)
         if tool is None or tool.registration_state != "registered":
             raise DomainError("tool_not_found", "The capability is not registered.")
+        self._require_tool_owner(tool, actor_id)
         tool.registration_state = "disabled"
         tool.available = False
         tool.updated_at = now
@@ -290,15 +317,25 @@ class McpRegistrationService:
         tool = self._session.get(McpToolRecord, tool_id)
         if tool is None:
             raise DomainError("tool_not_found", "The capability is not registered.")
-        tool.registration_state = "revoked"
-        tool.available = False
-        tool.updated_at = now
-        self._registry.disable(tool.capability_id)
+        self._require_tool_owner(tool, actor_id)
         server = self._session.get(McpServerRecord, tool.server_id)
+        # Revoking one tool revokes trust in the server: quiesce every
+        # sibling tool, not only the named one.
+        siblings = list(
+            self._session.scalars(
+                select(McpToolRecord).where(McpToolRecord.server_id == tool.server_id)
+            ).all()
+        )
+        for sibling in siblings:
+            if sibling.registration_state != "revoked":
+                sibling.registration_state = "revoked"
+                sibling.available = False
+                sibling.updated_at = now
+                self._event(sibling.id, actor_id, "revoked", {}, now)
+            self._registry.disable(sibling.capability_id)
         if server is not None:
             server.trust_status = "revoked"
             server.updated_at = now
-        self._event(tool.id, actor_id, "revoked", {}, now)
         self._session.flush()
         return tool
 
@@ -350,7 +387,14 @@ class McpRegistrationService:
             input_model=model_in,
             output_model=model_out,
             adapter=_adapter(server, tool.tool_name, self._settings, permission_key),
-            verification_kind=verification_kind,
+            # Remote MCP has no independent readback in this candidate, so
+            # verification is inconclusive rather than a comparison against
+            # the in-process fixture store.
+            verification_kind=(
+                verification_kind
+                if server.transport == "inprocess"
+                else f"{verification_kind}.remote_no_readback"
+            ),
             timeout_seconds=2.0,
             max_attempts=attempts,
             version=version,
@@ -373,13 +417,42 @@ class McpRegistrationService:
         )
         self._registry.replace(spec)
 
-    def _require_server(self, server_key: str) -> McpServerRecord:
+    def _require_server(self, server_key: str, *, owner_id: str | None = None) -> McpServerRecord:
         server = self._session.scalar(
             select(McpServerRecord).where(McpServerRecord.server_key == server_key)
         )
-        if server is None:
+        if server is None or (owner_id is not None and server.owner_principal_id != owner_id):
             raise DomainError("server_not_found", "The MCP server is not registered.")
         return server
+
+    def _require_tool_owner(self, tool: McpToolRecord, actor_id: str) -> McpServerRecord:
+        server = self._session.get(McpServerRecord, tool.server_id)
+        if server is None or server.owner_principal_id != actor_id:
+            raise DomainError("tool_not_found", "The capability is not registered.")
+        return server
+
+    @staticmethod
+    def _require_same_server(
+        existing: McpServerRecord,
+        server_key: str,
+        transport: str,
+        endpoint: str | None,
+        credential_ref: str | None,
+    ) -> None:
+        expected_transport = "inprocess" if server_key == "fixture" else "http"
+        expected_endpoint = None if server_key == "fixture" else endpoint
+        expected_credential = None if server_key == "fixture" else credential_ref
+        if (
+            existing.transport != expected_transport
+            or existing.endpoint != expected_endpoint
+            or existing.credential_ref != expected_credential
+        ):
+            raise DomainError(
+                "conflict",
+                "That server key is already registered with a different endpoint "
+                "or credential reference.",
+            )
+        del transport
 
     def _event(
         self, tool_id: str, actor_id: str, action: str, detail: dict[str, Any], now: datetime
