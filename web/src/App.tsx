@@ -4,6 +4,7 @@ import {
   AUTHORITY_CHECKS,
   DEV_PRINCIPALS,
   authorityTaskBody,
+  bootstrapHint,
   claimSubmit,
   decodeTokenClaims,
   delegationBody,
@@ -116,30 +117,29 @@ export function App() {
     setBootstrapHeld(false);
   }
 
+  async function mintToken(subject: string): Promise<string> {
+    const response = await fetch(`${apiBase}/v1/dev/tokens`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Apex-Dev-Bootstrap": bootstrap },
+      body: JSON.stringify(devTokenBody(subject)),
+    });
+    if (!response.ok) {
+      throw new Error((await readError(response)) + bootstrapHint(response.status));
+    }
+    const minted = tokenFromResponse((await response.json()) as { access_token?: string });
+    if (!minted) throw new Error("The API did not return a token.");
+    setBootstrapHeld(true);
+    return minted;
+  }
+
   async function getDevToken(event: FormEvent) {
     event.preventDefault();
     const selected = principal;
     setTokenStatus("");
     setTokenError("");
     try {
-      const response = await fetch(`${apiBase}/v1/dev/tokens`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Apex-Dev-Bootstrap": bootstrap,
-        },
-        body: JSON.stringify(devTokenBody(selected)),
-      });
-      if (!response.ok) {
-        throw new Error(await readError(response));
-      }
-      const payload = (await response.json()) as { access_token?: string };
-      const minted = tokenFromResponse(payload);
-      if (!minted) {
-        throw new Error("The API did not return a token.");
-      }
+      const minted = await mintToken(selected);
       saveToken(minted, selected);
-      setBootstrapHeld(true);
       // The bootstrap value stays in memory for this tab session so the
       // approval step can mint dev-approver without re-entry. It is never
       // written to storage; "Forget bootstrap" clears it.
@@ -220,6 +220,42 @@ export function App() {
       setApprovalError("");
     }
     try {
+      if (check.id === "mcp-fixture") {
+        if (!bootstrap) {
+          throw new Error(
+            "Enter the bootstrap value from .env in step 1 first: this check mints dev-registrar to register the fixture tool, then dev-user to run it.",
+          );
+        }
+        const registrar = await mintToken("dev-registrar");
+        const add = await postAuthority("/v1/mcp/servers", registrar, {
+          server_key: "fixture",
+          display_name: "In-process MCP fixture (not a live server)",
+        });
+        if (!add.ok && add.status !== 400) throw new Error(await readError(add));
+        const discover = await postAuthority("/v1/mcp/servers/fixture/discover", registrar, {});
+        if (!discover.ok) throw new Error(await readError(discover));
+        const discovered = (await discover.json()) as {
+          tools?: { id: string; tool_name: string }[];
+        };
+        const lookup = discovered.tools?.find((tool) => tool.tool_name === "records_lookup");
+        if (!lookup) throw new Error("Fixture discovery did not return records_lookup.");
+        const register = await postAuthority(`/v1/mcp/tools/${lookup.id}/register`, registrar, {
+          risk: "low",
+          permission_key: "records.lookup",
+          verification_kind: "records.lookup",
+        });
+        if (!register.ok) throw new Error(await readError(register));
+        const user = await mintToken("dev-user");
+        saveToken(user, "dev-user");
+        const response = await postAuthority("/v1/tasks", user, authorityTaskBody(check));
+        if (!response.ok) throw new Error(await readError(response));
+        const task = (await response.json()) as TaskResponse;
+        setAuthorityCards((cards) => ({
+          ...cards,
+          [check.id]: summarizeTask(task, "dev-user (tool registered as dev-registrar)"),
+        }));
+        return;
+      }
       if (check.id === "delegation") {
         const response = await postAuthority("/v1/delegations", token, delegationBody());
         if (!response.ok) {
@@ -290,24 +326,7 @@ export function App() {
     setAuthorityBusy("approval-decision");
     setApprovalError("");
     try {
-      const mint = await fetch(`${apiBase}/v1/dev/tokens`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Apex-Dev-Bootstrap": bootstrap,
-        },
-        body: JSON.stringify(devTokenBody("dev-approver")),
-      });
-      if (!mint.ok) {
-        throw new Error(await readError(mint));
-      }
-      const approverToken = tokenFromResponse(
-        (await mint.json()) as { access_token?: string },
-      );
-      if (!approverToken) {
-        throw new Error("The API did not return a dev-approver token.");
-      }
-      setBootstrapHeld(true);
+      const approverToken = await mintToken("dev-approver");
       const decision = await postAuthority(
         `/v1/approvals/${pendingApprovalId}/decision`,
         approverToken,
@@ -483,15 +502,17 @@ export function App() {
         the authority checks below, not the chat, are where decisions are visible.
       </p>
       <section aria-label="Local dev token">
-        <h2>1. Get your local dev token</h2>
+        <h2>1. Start here: enter the bootstrap value once</h2>
         <p>
-          There is no account and no provided token: your own local API mints one. Enter the{" "}
+          The one first path: run the demo, open this UI, enter the bootstrap value once, then
+          run the authority checks. There is no account and no provided token: your own local API
+          mints one. Enter the{" "}
           <code>APEX_DEV_TOKEN_BOOTSTRAP</code> value from your <code>.env</code>, pick a seeded
           principal, and load a token (pressing Enter submits). The bootstrap value and the token
           are held in memory only for this tab session — never written to browser storage — so
           reloading the page clears them, and you can forget either below. Tokens expire 1 hour
-          after minting. Prefer the terminal? The quickstart in <code>docs/development.md</code>{" "}
-          shows the equivalent curl, or run <code>uv run python scripts/apex_demo.py</code>.
+          after minting. Start the API first with <code>uv run python scripts/apex_demo.py</code>;
+          curl and pasted tokens are the advanced path in <code>docs/development.md</code>.
         </p>
         <form onSubmit={(event) => void getDevToken(event)}>
           <label>
@@ -680,16 +701,19 @@ export function App() {
           not a real model answer and shows no grant decision. If you configured another
           provider, its reply is still advisory — use the authority checks above for decisions.
         </p>
-        <label>
-          Bearer token (loaded above, or paste one minted by the quickstart curl; memory only)
-          <input
-            type="password"
-            autoComplete="off"
-            placeholder="Mint a local dev token above — expires in 1 hour"
-            value={token}
-            onChange={(event) => saveToken(event.target.value)}
-          />
-        </label>
+        <details>
+          <summary>Advanced: paste a bearer token instead</summary>
+          <label>
+            Bearer token (memory only; the canonical path mints it in step 1)
+            <input
+              type="password"
+              autoComplete="off"
+              placeholder="Mint a local dev token above — expires in 1 hour"
+              value={token}
+              onChange={(event) => saveToken(event.target.value)}
+            />
+          </label>
+        </details>
         {token.length === 0 ? (
           <p>Send stays disabled until a token is loaded. That is default-deny, not a broken page.</p>
         ) : (

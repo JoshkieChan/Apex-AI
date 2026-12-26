@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   AUTHORITY_CHECKS,
+  DEV_PRINCIPALS,
+  bootstrapHint,
   allVerificationChecksPassed,
   authorityTaskBody,
   claimSubmit,
@@ -311,5 +313,22 @@ describe("rc4 audit fixes", () => {
         parts: [{ kind: "text", text: "turns:2 is what the user asked about" }],
       }).answer,
     ).toBe("turns:2 is what the user asked about");
+  });
+});
+
+describe("rc5 activation", () => {
+  it("lists all five seeded principals including registrar", () => {
+    expect(DEV_PRINCIPALS.map((item) => item.subject)).toEqual([
+      "dev-user", "dev-restricted", "dev-approver", "dev-registrar", "dev-denied",
+    ]);
+  });
+  it("explains the uniform mint 404 without an oracle", () => {
+    expect(bootstrapHint(404)).toContain("APEX_DEV_TOKEN_BOOTSTRAP");
+    expect(bootstrapHint(200)).toBe("");
+  });
+  it("labels the MCP check as fixture, not live", () => {
+    const check = AUTHORITY_CHECKS.find((item) => item.id === "mcp-fixture")!;
+    expect(check.guidance).toContain("not a live MCP server");
+    expect(check.request).toBe("Look up fixture record alpha");
   });
 });

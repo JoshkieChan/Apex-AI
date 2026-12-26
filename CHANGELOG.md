@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.0rc5
+
+Tester-activation polish candidate. One canonical first step everywhere
+(demo, open the UI, enter the bootstrap value from `.env` once, run the
+authority checks; pasted tokens are advanced only). The UI principal list
+now includes `dev-registrar`, mint failures explain how to check the
+bootstrap value, and a guided MCP fixture check registers the in-process
+`records_lookup` tool as `dev-registrar` and runs it as `dev-user` under
+authority with verification — fixture, not a live MCP server. A Windows/macOS CI matrix is prepared locally but not yet
+pushed: the GitHub App lacks workflows permission, so platform coverage
+remains Linux-tested in this candidate. Provider configuration steps for a tester's own OpenAI/Anthropic
+key are documented; live provider calls remain unverified.
+
 ## 1.0.0rc4
 
 Audit-fix release candidate. A role sweep (stranger tester, security,

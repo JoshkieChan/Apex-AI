@@ -2,7 +2,7 @@
 
 This page is the scope of the tree. Verification logs, including older schema revisions and older pull-request states, stay in [implementation status](status.md). Decisions stay in the [ADR index](decisions/README.md).
 
-Version `1.0.0rc4` (the M8 release-candidate line; M8 first shipped as `1.0.0rc1`). Schema `0009_controls`. M5.2 is accepted for integration into `main`. That acceptance is not production readiness. The [operator checklist](release/v1.0.md) remains open. Release hardening of this candidate is recorded in [implementation status](status.md). It is not another milestone.
+Version `1.0.0rc5` (the M8 release-candidate line; M8 first shipped as `1.0.0rc1`). Schema `0009_controls`. M5.2 is accepted for integration into `main`. That acceptance is not production readiness. The [operator checklist](release/v1.0.md) remains open. Release hardening of this candidate is recorded in [implementation status](status.md). It is not another milestone.
 
 | Milestone | Scope in this tree |
 | --- | --- |
@@ -15,7 +15,7 @@ Version `1.0.0rc4` (the M8 release-candidate line; M8 first shipped as `1.0.0rc1
 | M5.2 | Execution certainty and the local deployment scaffold. A call that may have been sent is not replayed. Accepted by [ADR 0013](decisions/0013-execution-certainty-and-deployment-limits.md). |
 | M6 | One interaction path for text, PNG, JPEG, WebP, WAV, and MPEG-1 Layer III. Tests use the mock provider. Live perception was not called. |
 | M7 | Governed connections for the MCP fixture, a reference inventory, and a reference device. Pairing and availability are restored separately. No connector management UI. |
-| M8 | Release candidate line starting at `1.0.0rc1` (current candidate `1.0.0rc4`) and schema `0009_controls`, including the operator execution hold. Earlier candidates were tagged and released on GitHub; publishing each new tag/release stays an explicit operator step. No production deployment. |
+| M8 | Release candidate line starting at `1.0.0rc1` (current candidate `1.0.0rc5`) and schema `0009_controls`, including the operator execution hold. Earlier candidates were tagged and released on GitHub; publishing each new tag/release stays an explicit operator step. No production deployment. |
 
 ## Not in these milestones
 

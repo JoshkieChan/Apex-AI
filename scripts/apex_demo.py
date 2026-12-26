@@ -7,8 +7,9 @@ existing ``.env`` or key pair, never prints the bootstrap value, and refuses
 to run against a production environment setting.
 
 Usage: ``uv run python scripts/apex_demo.py``
-Stop with Ctrl-C. The printed token expires in 1 hour; run this again (or use
-the web UI's "Get local dev token" helper) for a fresh one.
+Canonical first step: start the web UI, enter the bootstrap value from
+``.env`` once (held in memory only), then run the authority checks.
+Stop with Ctrl-C.
 """
 
 from __future__ import annotations
@@ -366,18 +367,20 @@ def main() -> int:
     print()
     print("Apex local demo is running. The default provider is a deterministic mock.")
     print()
-    print("Your dev-user bearer token (expires in 1 hour; local only, do not share):")
-    print(token)
+    print("Canonical next step — the one first path (needs Node.js, second terminal):")
+    print("  1. Start the web UI:  cd web && npm ci && npm run dev")
+    print("  2. Open http://127.0.0.1:5173 (or the URL Vite prints).")
+    print("  3. In '1. Start here', enter the bootstrap value from")
+    print("     the APEX_DEV_TOKEN_BOOTSTRAP= line in .env (value not printed here),")
+    print("     keep dev-user selected, and click 'Get local dev token'.")
+    print("     It is held in memory only for that tab; reload clears it.")
+    print("  4. Run '2. See authority decide', including the MCP fixture check.")
     print()
-    print("See it work (needs Node.js for the web UI, in a second terminal):")
-    print("  1. Web UI:  cd web && npm ci && npm run dev")
-    print("     Open the printed URL and paste the token into 'Bearer token'.")
-    print("     Then run '2. See authority decide': allowed+verified, approval,")
-    print("     and delegation as dev-user; switch to dev-restricted for denial.")
-    print("     The UI helper and tester guide need the bootstrap value: it is the")
-    print("     APEX_DEV_TOKEN_BOOTSTRAP= line in .env (value not printed here).")
-    print("  2. The same authority checks via curl: follow docs/testing.md.")
-    print("     Its BOOTSTRAP= line takes that same .env value.")
+    print("Advanced only (curl/scripts): your dev-user bearer token, expires in")
+    print("1 hour, local only, do not share:")
+    print(token)
+    print("The same authority checks via curl are in docs/testing.md; its")
+    print("BOOTSTRAP= line takes that same .env value.")
     print()
     if process is None:
         print("The API was already running, so this script will not stop it.")
