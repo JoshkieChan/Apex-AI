@@ -8,7 +8,8 @@ Local setup for the release candidate. Production identity, secret custody, and 
 - [uv](https://docs.astral.sh/uv/)
 - Docker, only for the PostgreSQL path and the deployment probe. The SQLite
   quickstart below does not need it.
-- Node.js, only if you change `web/`
+- Node.js, for the web UI (and if you change `web/`); the UI runs in a
+  second terminal while the API/demo keeps running in the first
 - `curl` for the examples (`curl.exe` on Windows PowerShell, where plain
   `curl` is an alias for a different command)
 
@@ -100,10 +101,15 @@ open the printed URL. Either paste the token above into the **Bearer token**
 field, or use the UI's **Get local dev token** helper: enter the bootstrap
 value from your `.env`, pick `dev-user`, and it mints and loads the token for
 you (the bootstrap value is not stored). Send stays disabled until a token is
-loaded — that is default-deny working, not a broken page. Try
-`dev-restricted` to see a denial, then `dev-user` for an allowed request.
-The default provider is a deterministic mock, so replies are fixtures, not
-model quality; the point to evaluate is the authority behavior around them.
+loaded — that is default-deny working, not a broken page. Then use the
+**2. See authority decide** panel: run allowed+verified, approval, and
+delegation as `dev-user`, switch to `dev-restricted` or `dev-denied` for the
+denial check (switching principals starts a fresh conversation). The chat
+below the panel is only the interaction surface — replies come from the
+deterministic mock provider and do not by themselves show grant decisions;
+the authority panel runs real tasks where grants, approval, delegation, and
+verification are visible. The bootstrap value the UI helper asks for is the
+`APEX_DEV_TOKEN_BOOTSTRAP=` line in `.env`.
 
 Note that Alembic reads
 `APEX_DATABASE_URL` from the process environment, not from `.env`; with no

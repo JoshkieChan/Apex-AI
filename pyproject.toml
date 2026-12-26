@@ -1,6 +1,6 @@
 [project]
 name = "apex-ai"
-version = "1.0.0rc2"
+version = "1.0.0rc3"
 description = "Apex AI foundational runtime: coordinated intelligence with controlled authority."
 readme = "README.md"
 requires-python = ">=3.12"

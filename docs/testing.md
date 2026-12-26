@@ -1,4 +1,4 @@
-# Tester guide: v1.0.0rc2
+# Tester guide: v1.0.0rc3
 
 Apex AI is a provider-independent intelligence and execution runtime. A request
 becomes a typed intent, a plan limited to registered capabilities, an authority
@@ -6,7 +6,10 @@ decision, a controlled execution, and an independent verification. Model output
 cannot add a capability, skip approval, or mark a check passed. The default is
 deny.
 
-This guide is for evaluating the `1.0.0rc2` release candidate locally. Follow
+Prerequisites: Python 3.12 and [uv](https://docs.astral.sh/uv/); Node.js
+only for the web UI, which runs in a second terminal while the API runs.
+
+This guide is for evaluating the `1.0.0rc3` release candidate locally. Follow
 the [development guide](development.md) first — the SQLite quickstart needs no
 Docker — then run the four scenarios below. They use only task phrasings the
 local interpreter accepts; anything outside that list completes as a
@@ -33,10 +36,13 @@ clarification and does not execute.
 ## Setup for the scenarios
 
 With the API running on `http://127.0.0.1:8000`, mint development tokens for
-the seeded principals. Replace the bootstrap value with the one in your `.env`:
+the seeded principals. `BOOTSTRAP` below is the value on the
+`APEX_DEV_TOKEN_BOOTSTRAP=` line in your `.env` — if you ran the demo script
+it generated that value for you; if you set up manually it is the value you
+chose. It is never printed by the demo:
 
 ```bash
-BOOTSTRAP=choose-your-own-local-value
+BOOTSTRAP=<value-from-the-APEX_DEV_TOKEN_BOOTSTRAP-line-in-.env>
 token() {
   curl -s -X POST http://127.0.0.1:8000/v1/dev/tokens \
     -H "Content-Type: application/json" \
@@ -54,12 +60,22 @@ has no grants. `dev-approver` may approve and grant. Development auth is
 local-only; never expose this API beyond loopback with it enabled. Tokens
 expire in 1 hour — re-run the minting block above when auth errors start.
 
-Prefer clicking to curling? The same `$USER` token goes into the web UI:
-`cd web && npm install && npm run dev`, open the printed URL, and paste it
-into the **Bearer token** field — or use the UI's **Get local dev token**
-helper with the bootstrap value from your `.env`. The four scenarios below
-are the 2-minute aha: allowed-and-verified, default deny, approval by a
-different principal, and delegation that cannot widen authority.
+Prefer clicking to curling? The same `$USER` token goes into the web UI
+(second terminal: `cd web && npm install && npm run dev`), or use the UI's
+**Get local dev token** helper with the bootstrap value from your `.env`.
+Then run the **2. See authority decide** panel — the same four scenarios as
+guided checks with plain-language result cards. Note the chat box below the
+panel is only the interaction surface: mock replies there do not show grant
+decisions, so a restricted principal can still get a chat reply while the
+authority panel correctly denies its task. The four scenarios below are the
+2-minute aha: allowed-and-verified, default deny, approval by a different
+principal, and delegation that cannot widen authority.
+
+Reading the JSON: responses are full task views. The aha fields are
+`status`, `outcome_kind`, `result`, `error`, `approvals[].status`,
+`executions[].status`, and `verifications[].status`. With
+[jq](https://jqlang.github.io/jq/) installed, pipe any scenario curl through
+`| jq '{status, outcome_kind, result, error}'` to see just those.
 
 ## Scenario 1: allowed, executed, verified
 
@@ -83,7 +99,9 @@ curl -s -X POST http://127.0.0.1:8000/v1/tasks \
 ```
 
 Expect the task to fail with `outcome_kind: "denied"` and error code
-`permission_denied`. A missing grant is a denial, and a plan is not a grant:
+`permission_denied`. The HTTP status is still 201: the task was created, and
+denial is its result, not a transport error — read `status`/`outcome_kind`
+on the body. A missing grant is a denial, and a plan is not a grant:
 permission is re-checked at execution time.
 
 ## Scenario 3: approval by a different principal

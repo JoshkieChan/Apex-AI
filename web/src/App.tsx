@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
+  AUTHORITY_CHECKS,
   DEV_PRINCIPALS,
+  authorityTaskBody,
+  delegationBody,
+  summarizeRefusal,
+  summarizeTask,
   claimSubmit,
   devTokenBody,
   interactionBody,
@@ -10,7 +15,10 @@ import {
   responseText,
   tokenFromResponse,
   turnsFromConversation,
+  type AuthorityCard,
+  type AuthorityCheck,
   type ConversationTurn,
+  type TaskResponse,
   type InputPart,
 } from "./api";
 import { recordingToWav } from "./wav";
@@ -39,6 +47,11 @@ export function App() {
   const [principal, setPrincipal] = useState<string>("dev-user");
   const [tokenStatus, setTokenStatus] = useState("");
   const [providerInfo, setProviderInfo] = useState("");
+  const [authorityCards, setAuthorityCards] = useState<Record<string, AuthorityCard>>({});
+  const [authorityBusy, setAuthorityBusy] = useState("");
+  const [pendingApprovalId, setPendingApprovalId] = useState("");
+  const [approvalBootstrap, setApprovalBootstrap] = useState("");
+  const [approvalNote, setApprovalNote] = useState("");
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const spokenUrl = useRef("");
@@ -46,6 +59,15 @@ export function App() {
   const sending = useRef(false);
 
   function saveToken(value: string) {
+    if (value !== token) {
+      // A conversation belongs to one principal. Switching tokens starts a
+      // fresh conversation instead of hitting "conversation not found".
+      rememberConversation("");
+      setTurns([]);
+      setHistoryError("");
+      setAnswer("");
+      setTranscript("");
+    }
     setToken(value);
     sessionStorage.setItem("apex-token", value);
   }
@@ -137,6 +159,115 @@ export function App() {
       setHistoryError(caught instanceof Error ? caught.message : "The conversation could not be read.");
     });
   }, [conversationId, token]);
+
+
+  async function postAuthority(path: string, bearer: string, body: Record<string, unknown>) {
+    return fetch(`${apiBase}${path}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  async function runAuthorityCheck(check: AuthorityCheck) {
+    setAuthorityBusy(check.id);
+    setError("");
+    try {
+      if (check.id === "delegation") {
+        const response = await postAuthority("/v1/delegations", token, delegationBody());
+        if (!response.ok) {
+          const body = (await response.json().catch(() => ({}))) as {
+            error?: string;
+            message?: string;
+          };
+          setAuthorityCards((cards) => ({
+            ...cards,
+            [check.id]: summarizeRefusal(
+              response.status,
+              body.error ?? "delegation_forbidden",
+              body.message ?? "Delegation was refused.",
+            ),
+          }));
+          return;
+        }
+        throw new Error("Delegation unexpectedly succeeded; authority should have refused it.");
+      }
+      const response = await postAuthority("/v1/tasks", token, authorityTaskBody(check));
+      if (!response.ok) {
+        throw new Error(await readError(response));
+      }
+      const task = (await response.json()) as TaskResponse;
+      const card = summarizeTask(task);
+      if (check.id === "approval" && task.status === "awaiting_approval") {
+        const approval = task.approvals?.find((item) => item.status === "pending");
+        if (approval) {
+          setPendingApprovalId(approval.id);
+          const self = await postAuthority(`/v1/approvals/${approval.id}/decision`, token, {
+            decision: "approved",
+            reason: "Approving my own export from the authority panel.",
+          });
+          const selfBody = (await self.json().catch(() => ({}))) as {
+            error?: string;
+            message?: string;
+          };
+          setApprovalNote(
+            self.ok
+              ? "Self-approval unexpectedly succeeded."
+              : `Self-approval refused (HTTP ${self.status} ${selfBody.error ?? ""}): ${selfBody.message ?? "the requester cannot approve their own operation."} Enter the bootstrap value below to approve as dev-approver.`,
+          );
+        }
+      }
+      setAuthorityCards((cards) => ({ ...cards, [check.id]: card }));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "The authority check failed.");
+    } finally {
+      setAuthorityBusy("");
+    }
+  }
+
+  async function approveAsApprover() {
+    if (!pendingApprovalId) {
+      return;
+    }
+    setAuthorityBusy("approval-decision");
+    setError("");
+    try {
+      const mint = await fetch(`${apiBase}/v1/dev/tokens`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Apex-Dev-Bootstrap": approvalBootstrap,
+        },
+        body: JSON.stringify(devTokenBody("dev-approver")),
+      });
+      if (!mint.ok) {
+        throw new Error(await readError(mint));
+      }
+      const approverToken = tokenFromResponse(
+        (await mint.json()) as { access_token?: string },
+      );
+      setApprovalBootstrap("");
+      const decision = await postAuthority(
+        `/v1/approvals/${pendingApprovalId}/decision`,
+        approverToken,
+        {
+          decision: "approved",
+          reason: "The archive label and source text were reviewed in the authority panel.",
+        },
+      );
+      if (!decision.ok) {
+        throw new Error(await readError(decision));
+      }
+      const task = (await decision.json()) as TaskResponse;
+      setAuthorityCards((cards) => ({ ...cards, approval: summarizeTask(task) }));
+      setApprovalNote("Approved by dev-approver, a different principal. The task completed.");
+      setPendingApprovalId("");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Approval failed.");
+    } finally {
+      setAuthorityBusy("");
+    }
+  }
 
   async function toggleRecording() {
     if (!navigator.mediaDevices || typeof MediaRecorder === "undefined") {
@@ -307,13 +438,78 @@ export function App() {
           {tokenStatus ? <span>{tokenStatus}</span> : null}
         </div>
         <p>
-          Try <code>dev-restricted</code> or <code>dev-denied</code> to see default-deny, then{" "}
-          <code>dev-user</code> for an allowed request. Approval and delegation scenarios are in{" "}
-          <code>docs/testing.md</code>.
+          Then run the authority checks below: <code>dev-user</code> for allowed, approval, and
+          delegation; switch to <code>dev-restricted</code> or <code>dev-denied</code> for the
+          denial check. Switching principals starts a fresh conversation automatically.
         </p>
       </section>
+      <section aria-label="Authority checks">
+        <h2>2. See authority decide</h2>
+        <p>
+          These guided checks run real tasks through the API with the token loaded above. Grants,
+          approval, delegation, and verification are decided by the API — not the model, and not
+          this page. The chat below is only the interaction surface; this panel is where authority
+          is visible.
+        </p>
+        {AUTHORITY_CHECKS.map((check) => {
+          const card = authorityCards[check.id];
+          return (
+            <article key={check.id} className="authority-card">
+              <h3>{check.title}</h3>
+              <p>{check.guidance}</p>
+              <button
+                type="button"
+                disabled={token.length === 0 || authorityBusy.length > 0}
+                onClick={() => void runAuthorityCheck(check)}
+              >
+                {authorityBusy === check.id ? "Running…" : `Run: ${check.title}`}
+              </button>
+              {card ? (
+                <div>
+                  <p>
+                    <strong>{card.decision}</strong>
+                  </p>
+                  <p>{card.status}</p>
+                  <p>{card.execution}</p>
+                  <p>{card.verification}</p>
+                  <details>
+                    <summary>Detail</summary>
+                    <pre>{card.detail}</pre>
+                  </details>
+                </div>
+              ) : null}
+              {check.id === "approval" && approvalNote ? <p>{approvalNote}</p> : null}
+              {check.id === "approval" && pendingApprovalId ? (
+                <div className="row">
+                  <label>
+                    Bootstrap value from your .env (to mint dev-approver)
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={approvalBootstrap}
+                      onChange={(event) => setApprovalBootstrap(event.target.value)}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={approvalBootstrap.length === 0 || authorityBusy.length > 0}
+                    onClick={() => void approveAsApprover()}
+                  >
+                    Approve as dev-approver
+                  </button>
+                </div>
+              ) : null}
+            </article>
+          );
+        })}
+        {token.length === 0 ? <p>Load a local dev token above to run the checks.</p> : null}
+      </section>
       <form onSubmit={(event) => void submit(event)}>
-        <h2>2. Send a message</h2>
+        <h2>3. Send a message (interaction surface)</h2>
+        <p>
+          Chat replies come from the provider (deterministic mock by default) and do not by
+          themselves show grant decisions — use the authority checks above for that.
+        </p>
         <label>
           Bearer token (loaded above, or paste one minted by the quickstart curl)
           <input

@@ -66,3 +66,17 @@ pre,
 .error {
   color: #8a1f11;
 }
+
+.authority-card {
+  background: white;
+  border: 1px solid #d5dbe1;
+  border-radius: 8px;
+  padding: 12px;
+  display: grid;
+  gap: 8px;
+}
+
+.authority-card h3,
+.authority-card p {
+  margin: 0;
+}
