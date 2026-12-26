@@ -9,9 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from apex.config import Settings
 from apex.contracts.schemas import LEGAL_TRANSITIONS, TERMINAL_TASK_STATUSES, TaskStatus
 from apex.errors import DomainError
-from apex.logging_config import JsonFormatter
+from apex.logging_config import JsonFormatter, configure_logging
 from apex.mcp.contract import McpToolDescriptor, StaticToolSource
 from apex.mcp.policy import review_discovered_tool
 from apex.redaction import redact
@@ -60,6 +61,20 @@ def test_json_formatter_redacts_records() -> None:
     rendered = formatter.format(record)
     assert "sk-abcdefghijklmnopqrstuvwxyz" not in rendered
     assert "REDACTED" in rendered
+
+
+def test_configure_logging_reenables_apex_loggers_disabled_by_file_config() -> None:
+    # Alembic's env calls logging.config.fileConfig, which by default disables
+    # existing loggers it does not name. In CI the PostgreSQL tests migrate
+    # in-process after the last uvicorn-serving test, so apex.api.admin stayed
+    # disabled and the dev-token mint audit record never reached its handler.
+    child = logging.getLogger("apex.api.admin")
+    child.disabled = True
+    logging.getLogger("apex").disabled = True
+    configure_logging(Settings(_env_file=None))
+    assert child.disabled is False
+    assert logging.getLogger("apex").disabled is False
+    assert child.isEnabledFor(logging.INFO)
 
 
 def test_terminal_states_have_no_outbound_transitions() -> None:

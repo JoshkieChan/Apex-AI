@@ -52,6 +52,14 @@ class JsonFormatter(logging.Formatter):
 def configure_logging(settings: Settings) -> None:
     """Attach one redacting JSON handler to the apex logger."""
     logger = logging.getLogger("apex")
+    # A prior logging.config.fileConfig call (Alembic's env does this) disables
+    # every existing logger it does not name, including apex.* audit loggers.
+    # Configuring Apex logging must turn its own tree back on, or records such
+    # as the dev-token mint audit are silently dropped for the process lifetime.
+    logger.disabled = False
+    for name, existing in logging.Logger.manager.loggerDict.items():
+        if name.startswith("apex.") and isinstance(existing, logging.Logger):
+            existing.disabled = False
     logger.handlers.clear()
     logger.setLevel(settings.log_level.upper())
     handler = logging.StreamHandler()
