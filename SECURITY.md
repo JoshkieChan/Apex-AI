@@ -1,6 +1,6 @@
 # Security policy
 
-Apex AI is a release candidate (`1.0.0rc4`), not a production deployment. The
+Apex AI is a release candidate (`1.0.0rc5`), not a production deployment. The
 operator checklist in [docs/release/v1.0.md](docs/release/v1.0.md) remains
 open, and the supported topology is one API process and one worker.
 

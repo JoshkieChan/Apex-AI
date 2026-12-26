@@ -1,6 +1,6 @@
 # Development
 
-Local setup for the `1.0.0rc4` release candidate. Production identity, secret custody, and deployment choices stay in [operations](operations/README.md) and the [release candidate](release/v1.0.md).
+Local setup for the `1.0.0rc5` release candidate. Production identity, secret custody, and deployment choices stay in [operations](operations/README.md) and the [release candidate](release/v1.0.md).
 
 Starting from nothing? Clone first — every command below runs inside the clone:
 
@@ -9,7 +9,7 @@ git clone https://github.com/JoshkieChan/Apex-AI.git
 cd Apex-AI
 ```
 
-Repository: https://github.com/JoshkieChan/Apex-AI · Release: https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc4 · Tester guide: https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md
+Repository: https://github.com/JoshkieChan/Apex-AI · Release: https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc5 · Tester guide: https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md
 
 Budget about 5 minutes from clone to the authority checks on a cold machine (dependency downloads dominate; faster once cached). Port 8000 must be free — the demo/API binds `127.0.0.1:8000`, so stop anything already using it before you start, or startup will fail or, worse, you will talk to the wrong process.
 
@@ -25,10 +25,9 @@ Budget about 5 minutes from clone to the authority checks on a cold machine (dep
   `curl` is an alias for a different command)
 
 Windows: use Git Bash or WSL for the shell commands in this guide and the
-tester guide, or skip the shell scenarios and use the web UI. Development
-and testing so far are Linux-based — the Windows path is not the tested
-path, and Windows reports (what worked, where you stopped) are welcome via
-the tester issue template.
+tester guide, or use the web UI. CI runs the unit/demo/MCP-acceptance suite
+and the frontend on Windows and macOS; the full PostgreSQL/deployment paths
+remain Linux-tested. Platform reports are welcome via the tester template.
 
 Tests must run without a paid API key. The mock provider is the model fixture.
 
@@ -46,8 +45,9 @@ uv run python scripts/apex_demo.py
 
 It creates a loopback-only `.env` and development keys if they do not exist
 (it never overwrites yours), migrates the SQLite database, starts the API on
-`http://127.0.0.1:8000` (port 8000 must be free), mints a `dev-user` bearer
-token, and prints the token with the exact web-UI steps. There is no account
+`http://127.0.0.1:8000` (port 8000 must be free), starts the API and prints the one canonical next step: start the web UI,
+enter the bootstrap value from `.env` once, then run the authority checks.
+A printed `dev-user` token is included for advanced curl use only. There is no account
 and no provided token: your own local API mints it, it expires in 1 hour,
 and development auth must never be exposed beyond loopback. The demo
 generates a strong bootstrap value into `.env` and never prints it; you will
@@ -136,13 +136,13 @@ the principal to use first: it may run `text.analyze` and `records.lookup`,
 and needs approval from a different principal for export/update. The other
 seeded principals are listed under Configuration below.
 
-**Optional web UI.** In a second terminal, from `web/`, run `npm ci` (the
-lockfile-exact install; use it instead of `npm install` so you test what
-this tree pins), then `npm run dev`, and
-open the printed URL. Either paste the token above into the **Bearer token**
-field, or use the UI's **Get local dev token** helper: enter the bootstrap
-value from your `.env`, pick `dev-user`, and it mints and loads the token for
-you (the bootstrap value is then held in memory only for the tab session,
+**Web UI — the canonical path.** In a second terminal, from `web/`, run
+`npm ci` (the lockfile-exact install; use it instead of `npm install` so you
+test what this tree pins), then `npm run dev`, and open
+`http://127.0.0.1:5173` (or the printed URL). In **1. Start here**, enter the
+bootstrap value from your `.env` once, keep `dev-user` selected, and click
+**Get local dev token**; it mints and loads the token for you. Pasting a
+token is advanced only, under the chat section's collapsed field. (the bootstrap value is then held in memory only for the tab session,
 never written to storage; **Forget bootstrap** clears it). Send stays
 disabled until a token is loaded — that is default-deny working, not a
 broken page. With the value held, minting for another principal needs no
@@ -253,7 +253,20 @@ A completed task reports `status: completed`, a passed verification, and the
 word count. For guided scenarios covering denial, approval, and delegation,
 see the [tester guide](testing.md).
 
-`APEX_MODEL_PROVIDER=mock` is the default. OpenAI and Anthropic adapters exist and are tested with mocked HTTP. An empty provider key must fail the call. It must not fall back to a hidden credential.
+`APEX_MODEL_PROVIDER=mock` is the default. OpenAI and Anthropic adapters
+exist and are tested with mocked HTTP; live calls are unverified. To try
+your own key (your account, your cost; never commit or paste the key):
+set `APEX_MODEL_PROVIDER=openai` with `OPENAI_API_KEY` and `OPENAI_MODEL`,
+or `APEX_MODEL_PROVIDER=anthropic` with `ANTHROPIC_API_KEY` and
+`ANTHROPIC_MODEL`, in `.env`, restart the API, and send a chat message —
+the response names the provider/model. Modality flags
+(`APEX_OPENAI_IMAGE_UNDERSTANDING` etc. in `.env.example`) stay off unless
+you enable them. An empty key/model must fail the call; there is no
+fallback to a hidden credential and no silent provider substitution. What
+remains unverified until a design partner runs it live: vendor payload
+drift, rate-limit/error shapes, image/audio quality, and cost. There is
+no built-in local-model provider in this candidate; an OpenAI-compatible
+local endpoint can be pointed at via `OPENAI_BASE_URL`, also unverified.
 
 The development database URL in `.env.example` points at the Compose database above. `infrastructure/docker/compose.deploy.yml` is a different project. It requires `APEX_POSTGRES_PASSWORD`, has no default password, and binds the API to loopback. See [deployment](architecture/deployment.md).
 

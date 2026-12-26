@@ -15,17 +15,25 @@ uv sync
 uv run python scripts/apex_demo.py
 ```
 
-The demo prepares a loopback-only SQLite setup (generating a strong local bootstrap value for you — it is never printed), starts the API, mints a `dev-user` token, and prints the web-UI steps. There is no account and no provided token; your machine mints it, loopback only, and it expires in 1 hour. In a second terminal:
+The demo prepares a loopback-only SQLite setup (generating a strong local bootstrap value for you — it is never printed), starts the API and prints the one canonical next step. There is no account and no provided token; your machine mints it, loopback only, and it expires in 1 hour. In a second terminal:
 
 ```bash
 cd web && npm ci && npm run dev
 ```
 
-Open the printed URL, paste the token, and run the **See authority decide** checks: allowed+verified, denial, approval, delegation. If you mint through the UI helper, the bootstrap value is held in memory only for the tab session (never written to storage; **Forget bootstrap** clears it), so the approver and denial checks can mint for their principals without re-entry. If you instead paste the demo token, forget the value, or reload the tab, re-enter it from the `APEX_DEV_TOKEN_BOOTSTRAP=` line in `.env` for those checks — that re-entry is expected, not a failure.
+Open `http://127.0.0.1:5173`, enter the bootstrap value from the
+`APEX_DEV_TOKEN_BOOTSTRAP=` line in `.env` once in **1. Start here**, click
+**Get local dev token**, then run **2. See authority decide**:
+allowed+verified, denial, approval, MCP fixture, delegation. The bootstrap
+value is held in memory only for the tab session (never written to storage;
+**Forget bootstrap** clears it), so later checks mint without re-entry.
+Pasting a token is advanced only.
 
-On Windows, use Git Bash or WSL for the shell commands in the guides, or skip the shell scenarios and use the web UI. Development and testing so far are Linux-based; Windows reports are welcome (see the tester guide).
+On Windows, use Git Bash or WSL for the shell commands in the guides, or
+use the web UI. CI runs the unit/demo/MCP-acceptance suite and frontend on
+Windows and macOS; the full suite and deployment paths are Linux-tested.
 
-Full guides: [development](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/development.md) · [tester guide](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md) · [release candidate](https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc4)
+Full guides: [development](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/development.md) · [tester guide](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md) · [release candidate](https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc5)
 
 ## What the current tree does
 
@@ -47,7 +55,7 @@ The API and the worker share PostgreSQL, the registry, and the authority rules. 
 
 ## Status
 
-Version `1.0.0rc4`. Schema `0009_controls`. Milestones M1 through M8 are in this tree. M5.2 is accepted for integration into `main` by [ADR 0013](docs/decisions/0013-execution-certainty-and-deployment-limits.md).
+Version `1.0.0rc5`. Schema `0009_controls`. Milestones M1 through M8 are in this tree. M5.2 is accepted for integration into `main` by [ADR 0013](docs/decisions/0013-execution-certainty-and-deployment-limits.md).
 
 This is a release candidate, not a production deployment and not a general-availability release. The supported runtime is one API process and one worker. The [operator checklist](docs/release/v1.0.md) is still open. Hardening notes for this candidate are in [implementation status](docs/status.md). Publishing a Git tag or GitHub release stays an explicit operator step; merging code does not do it.
 

@@ -1,4 +1,4 @@
-# Tester guide: v1.0.0rc4
+# Tester guide: v1.0.0rc5
 
 Apex AI is a provider-independent intelligence and execution runtime. A request
 becomes a typed intent, a plan limited to registered capabilities, an authority
@@ -12,7 +12,7 @@ runs in the first. Port 8000 must be free — the demo/API binds
 `127.0.0.1:8000`. Budget about 5 minutes from clone to the authority checks
 on a cold machine; dependency downloads dominate.
 
-This guide is for evaluating the `1.0.0rc4` release candidate locally.
+This guide is for evaluating the `1.0.0rc5` release candidate locally.
 Starting from nothing:
 
 ```bash
@@ -23,7 +23,7 @@ uv run python scripts/apex_demo.py
 ```
 
 Repository: https://github.com/JoshkieChan/Apex-AI · Release:
-https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc4 ·
+https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc5 ·
 Development guide:
 https://github.com/JoshkieChan/Apex-AI/blob/main/docs/development.md
 
@@ -33,9 +33,8 @@ They use only task phrasings the local interpreter accepts; anything
 outside that list completes as a clarification and does not execute.
 
 On Windows, use Git Bash or WSL for the shell scenarios below, or use the
-web UI instead. Development and testing so far are Linux-based; Windows is
-not the tested path, and Windows reports — especially where you stopped —
-are welcome.
+web UI instead. CI covers Windows and macOS for the unit/demo/MCP-acceptance suite and
+frontend; the full suite and deployment paths are Linux-tested.
 
 ## Honest scope of this candidate
 
@@ -101,10 +100,10 @@ and at least 24 characters; if you set up manually, generate one with
 `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"` —
 placeholder values are rejected.
 
-Prefer clicking to curling? The same `$USER` token goes into the web UI
-(second terminal: `cd web && npm ci && npm run dev` — `npm ci` is the
-lockfile-exact install), or use the UI's **Get local dev token** helper
-with the bootstrap value from your `.env`. The UI holds that value in
+Prefer clicking to curling? Use the one canonical path: second terminal
+`cd web && npm ci && npm run dev`, open `http://127.0.0.1:5173`, enter the
+bootstrap value from your `.env` once in **1. Start here**, and click
+**Get local dev token**. Pasting `$USER` is advanced only. The UI holds that value in
 memory only for the tab session (never written to storage; **Forget
 bootstrap** clears it), so checks that mint for another principal —
 `dev-approver` for approval, `dev-restricted` or `dev-denied` for denial —
@@ -112,7 +111,10 @@ need no re-entry while it is held. If you pasted a token instead, forgot
 the value, or reloaded the tab, re-enter it from `.env`; that re-entry is
 expected, not a failure.
 Then run the **2. See authority decide** panel — the same four scenarios as
-guided checks with plain-language result cards. Note the chat box below the
+guided checks with plain-language result cards, plus a fifth: **MCP fixture
+tool under authority**, which registers the in-process `records_lookup`
+fixture tool as `dev-registrar` and runs it as `dev-user`. It is a fixture,
+not a live MCP server; discovery alone registers and executes nothing. Note the chat box below the
 panel is only the interaction surface: mock replies there do not show grant
 decisions, so a restricted principal can still get a chat reply while the
 authority panel correctly denies its task. The four scenarios below are

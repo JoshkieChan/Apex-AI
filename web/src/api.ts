@@ -132,6 +132,7 @@ export const DEV_PRINCIPALS = [
   { subject: "dev-user", label: "dev-user — allowed, approval for export/update" },
   { subject: "dev-restricted", label: "dev-restricted — no grants (see denial)" },
   { subject: "dev-approver", label: "dev-approver — approves other principals" },
+  { subject: "dev-registrar", label: "dev-registrar — registers MCP fixture tools" },
   { subject: "dev-denied", label: "dev-denied — explicit deny" },
 ] as const;
 
@@ -217,7 +218,14 @@ export async function readError(response: Response): Promise<string> {
   }
 }
 
-export type AuthorityCheckId = "allowed" | "denied" | "approval" | "delegation";
+export type AuthorityCheckId = "allowed" | "denied" | "approval" | "delegation" | "mcp-fixture";
+
+/** UI-side guidance for the mint route's deliberately uniform 404. */
+export function bootstrapHint(status: number): string {
+  return status === 404
+    ? " Minting was refused without saying which check failed. Verify: the API/demo is running on 127.0.0.1:8000, you copied the full APEX_DEV_TOKEN_BOOTSTRAP value from .env with no quotes or trailing spaces, and you did not reload after forgetting it. The API intentionally returns the same 404 for a wrong bootstrap as for disabled issuance."
+    : "";
+}
 
 export interface AuthorityCheck {
   id: AuthorityCheckId;
@@ -247,6 +255,13 @@ export const AUTHORITY_CHECKS: AuthorityCheck[] = [
       "Run as dev-user. Export needs approval, and the mechanism is different-principal approval: the requesting principal cannot approve its own operation, so self-approval is refused and dev-approver (which holds the authority.approve grant) can complete it. That proves the principals differ; in local dev one person may hold both tokens, so it is not by itself proof of two distinct humans.",
     request:
       "Count the words in 'alpha beta' and export the analysis to the archive labeled team-archive",
+  },
+  {
+    id: "mcp-fixture",
+    title: "MCP fixture tool under authority",
+    guidance:
+      "Fixture, not a live MCP server: registers the in-process records_lookup tool as dev-registrar, then runs it as dev-user under the records.lookup grant with verification. Discovery alone does not register or execute a tool.",
+    request: "Look up fixture record alpha",
   },
   {
     id: "delegation",
@@ -374,6 +389,15 @@ export function summarizeTask(task: TaskResponse, ranAsPrincipal = ""): Authorit
     decision = "Failed — see detail";
   }
   const wordCount = task.result?.word_count;
+  const steps = Array.isArray(task.result?.steps) ? task.result.steps : [];
+  const stepOutput = steps
+    .map((step) => {
+      const output = (step as { output?: Record<string, unknown> }).output;
+      const record = output?.record as { name?: string; status?: string } | undefined;
+      return record?.name ? `Fixture record ${record.name}: status ${record.status ?? "unknown"}` : "";
+    })
+    .filter(Boolean)
+    .join("; ");
   const execution =
     executions.length === 0
       ? "Executions: 0"
@@ -390,6 +414,7 @@ export function summarizeTask(task: TaskResponse, ranAsPrincipal = ""): Authorit
   const details = [
     `Status: ${task.status}${task.outcome_kind ? ` · Outcome: ${task.outcome_kind}` : ""}`,
     typeof wordCount === "number" ? `Result: word_count ${wordCount}` : "",
+    stepOutput ? `Result: ${stepOutput}` : "",
     approvals.length
       ? `Approvals: ${approvals.map((item) => `${item.capability_id} (${item.status})`).join(", ")}`
       : "",
