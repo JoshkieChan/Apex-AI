@@ -20,6 +20,20 @@ This is the fastest way to evaluate the release candidate. It uses a local
 SQLite file instead of PostgreSQL; the supported deployment topology remains
 one API process, one worker, and PostgreSQL (see below).
 
+**Fastest path — one command.** After `uv sync`, run:
+
+```bash
+uv run python scripts/apex_demo.py
+```
+
+It creates a loopback-only `.env` and development keys if they do not exist
+(it never overwrites yours), migrates the SQLite database, starts the API on
+`http://127.0.0.1:8000`, mints a `dev-user` bearer token, and prints the token
+with the exact web-UI steps. There is no account and no provided token: your
+own local API mints it, it expires in 1 hour, and development auth must never
+be exposed beyond loopback. Press Ctrl-C to stop. The manual steps below do
+the same thing piece by piece.
+
 ```bash
 uv sync
 cp .env.example .env        # PowerShell: copy .env.example .env
@@ -33,7 +47,12 @@ APEX_AUTH_PUBLIC_KEY_FILE=./dev-public.pem
 APEX_AUTH_PRIVATE_KEY_FILE=./dev-private.pem
 APEX_DEV_TOKEN_ISSUANCE=true
 APEX_DEV_TOKEN_BOOTSTRAP=choose-your-own-local-value
+APEX_CORS_ORIGINS=http://127.0.0.1:5173,http://localhost:5173
 ```
+
+The CORS line is what lets the local web UI (Vite, port 5173) call the API
+from your browser. Without it the UI loads but every request is blocked by
+the browser.
 
 Generate the development RS256 key pair. The shipped `.env.example` has empty
 key settings, and protected routes refuse tokens until both keys exist. This
@@ -55,7 +74,38 @@ uv run alembic upgrade head
 uv run apex-api
 ```
 
-The API listens on `http://127.0.0.1:8000`. Note that Alembic reads
+The API listens on `http://127.0.0.1:8000`.
+
+**Mint your token now — this is the key to everything below.** There is no
+account and nobody sends you a token; your local API mints one when you
+present the bootstrap value you chose in `.env`:
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/v1/dev/tokens \
+  -H "Content-Type: application/json" \
+  -H "X-Apex-Dev-Bootstrap: choose-your-own-local-value" \
+  -d '{"subject":"dev-user"}'
+```
+
+On Windows PowerShell use `curl.exe` and escape the JSON quotes:
+`-d "{\"subject\":\"dev-user\"}"`. The returned `access_token` is your bearer
+token. It **expires in 1 hour**; when requests start failing with an auth
+error, re-run this curl (or the demo script) for a fresh one. `dev-user` is
+the principal to use first: it may run `text.analyze` and `records.lookup`,
+and needs approval from a different principal for export/update. The other
+seeded principals are listed under Configuration below.
+
+**Optional web UI.** From `web/`, run `npm install`, then `npm run dev`, and
+open the printed URL. Either paste the token above into the **Bearer token**
+field, or use the UI's **Get local dev token** helper: enter the bootstrap
+value from your `.env`, pick `dev-user`, and it mints and loads the token for
+you (the bootstrap value is not stored). Send stays disabled until a token is
+loaded — that is default-deny working, not a broken page. Try
+`dev-restricted` to see a denial, then `dev-user` for an allowed request.
+The default provider is a deterministic mock, so replies are fixtures, not
+model quality; the point to evaluate is the authority behavior around them.
+
+Note that Alembic reads
 `APEX_DATABASE_URL` from the process environment, not from `.env`; with no
 environment variable set it falls back to `sqlite+pysqlite:///./apex.local.db`
 from `alembic.ini`, which is the same file the quickstart `.env` points the
@@ -91,7 +141,11 @@ and an unmigrated PostgreSQL database.
 
 The local API finishes an eligible goal inside the request when `APEX_DEFER_GOAL_EXECUTION` is false. A one-shot resume of expired leases is `uv run apex-worker --once`.
 
-The browser client is optional. It uses the same API and holds no provider key. From `web/`, run `npm install`, then `npm test` or `npm run dev`. The default API base is `http://127.0.0.1:8000`.
+The browser client is optional and is covered in the quickstart above (mint a
+`dev-user` token first, or use its **Get local dev token** helper). It uses
+the same API, holds no provider key, and defaults to
+`http://127.0.0.1:8000`. For web development, `npm test`, `npm run typecheck`,
+and `npm run build` run from `web/`.
 
 ## Configuration
 

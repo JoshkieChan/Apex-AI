@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
+  DEV_PRINCIPALS,
   claimSubmit,
+  devTokenBody,
   interactionBody,
   keepConversation,
   readError,
   responseText,
+  tokenFromResponse,
   turnsFromConversation,
   type ConversationTurn,
   type InputPart,
@@ -32,6 +35,10 @@ export function App() {
   );
   const [turns, setTurns] = useState<ConversationTurn[]>([]);
   const [historyError, setHistoryError] = useState("");
+  const [bootstrap, setBootstrap] = useState("");
+  const [principal, setPrincipal] = useState<string>("dev-user");
+  const [tokenStatus, setTokenStatus] = useState("");
+  const [providerInfo, setProviderInfo] = useState("");
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const spokenUrl = useRef("");
@@ -41,6 +48,40 @@ export function App() {
   function saveToken(value: string) {
     setToken(value);
     sessionStorage.setItem("apex-token", value);
+  }
+
+  async function getDevToken() {
+    setTokenStatus("");
+    setError("");
+    try {
+      const response = await fetch(`${apiBase}/v1/dev/tokens`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Apex-Dev-Bootstrap": bootstrap,
+        },
+        body: JSON.stringify(devTokenBody(principal)),
+      });
+      if (!response.ok) {
+        throw new Error(await readError(response));
+      }
+      const payload = (await response.json()) as { access_token?: string };
+      const minted = tokenFromResponse(payload);
+      if (!minted) {
+        throw new Error("The API did not return a token.");
+      }
+      saveToken(minted);
+      setBootstrap("");
+      setTokenStatus(
+        `Local dev token for ${principal} loaded. It expires in 1 hour; get a fresh one here when it does.`,
+      );
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not mint a local dev token. Is the API running on loopback?",
+      );
+    }
   }
 
   function rememberConversation(value: string) {
@@ -176,6 +217,11 @@ export function App() {
       await loadHistory(body.conversation_id);
       setTranscript(parsed.transcript);
       setAnswer(parsed.answer);
+      setProviderInfo(
+        body.provider
+          ? `Provider: ${body.provider}${body.model ? ` · Model: ${body.model}` : ""}. Model output is advisory; grants, approval, and verification are enforced by the API, not the model.`
+          : "",
+      );
       setSpeechError(parsed.speechError);
       if (parsed.audioId) {
         const spoken = await fetch(`${apiBase}/v1/media/${parsed.audioId}/content`, {
@@ -221,17 +267,66 @@ export function App() {
   return (
     <main>
       <h1>Apex</h1>
-      <p>Text, images, and audio use the same signed-in Apex API.</p>
-      <form onSubmit={(event) => void submit(event)}>
+      <p>
+        Models propose, authority decides. Text, images, and audio use the same Apex API, where
+        grants, approval by a different principal, and deterministic verification are enforced
+        outside the model. The default provider is a deterministic mock.
+      </p>
+      <section aria-label="Local dev token">
+        <h2>1. Get your local dev token</h2>
+        <p>
+          There is no account and no provided token: your own local API mints one. Enter the{" "}
+          <code>APEX_DEV_TOKEN_BOOTSTRAP</code> value from your <code>.env</code>, pick a seeded
+          principal, and load a token. It stays on loopback, is never stored here, and expires in
+          1 hour. Prefer the terminal? The quickstart in <code>docs/development.md</code> shows
+          the equivalent curl, or run <code>uv run python scripts/apex_demo.py</code>.
+        </p>
         <label>
-          Bearer token
+          Bootstrap value from your .env
           <input
             type="password"
             autoComplete="off"
+            value={bootstrap}
+            onChange={(event) => setBootstrap(event.target.value)}
+          />
+        </label>
+        <label>
+          Principal
+          <select value={principal} onChange={(event) => setPrincipal(event.target.value)}>
+            {DEV_PRINCIPALS.map((item) => (
+              <option key={item.subject} value={item.subject}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="row">
+          <button type="button" disabled={bootstrap.length === 0} onClick={() => void getDevToken()}>
+            Get local dev token
+          </button>
+          {tokenStatus ? <span>{tokenStatus}</span> : null}
+        </div>
+        <p>
+          Try <code>dev-restricted</code> or <code>dev-denied</code> to see default-deny, then{" "}
+          <code>dev-user</code> for an allowed request. Approval and delegation scenarios are in{" "}
+          <code>docs/testing.md</code>.
+        </p>
+      </section>
+      <form onSubmit={(event) => void submit(event)}>
+        <h2>2. Send a message</h2>
+        <label>
+          Bearer token (loaded above, or paste one minted by the quickstart curl)
+          <input
+            type="password"
+            autoComplete="off"
+            placeholder="Mint a local dev token above — expires in 1 hour"
             value={token}
             onChange={(event) => saveToken(event.target.value)}
           />
         </label>
+        {token.length === 0 ? (
+          <p>Send stays disabled until a token is loaded. That is default-deny, not a broken page.</p>
+        ) : null}
         <label>
           Message
           <textarea value={text} onChange={(event) => setText(event.target.value)} rows={4} />
@@ -304,6 +399,7 @@ export function App() {
       {answer ? (
         <section>
           <h2>Response</h2>
+          {providerInfo ? <p>{providerInfo}</p> : null}
           <pre>{answer}</pre>
           {speechError ? <p>Speech was not generated: {speechError}</p> : null}
           {audioUrl ? <audio controls src={audioUrl} /> : null}

@@ -29,11 +29,13 @@ label {
 
 input,
 textarea,
+select,
 button {
   font: inherit;
 }
 
 textarea,
+select,
 input[type="password"],
 input[type="text"] {
   width: 100%;

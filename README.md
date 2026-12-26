@@ -22,15 +22,16 @@ The API and the worker share PostgreSQL, the registry, and the authority rules. 
 
 ## Status
 
-Version `1.0.0rc1`. Schema `0009_controls`. Milestones M1 through M8 are in this tree. M5.2 is accepted for integration into `main` by [ADR 0013](docs/decisions/0013-execution-certainty-and-deployment-limits.md).
+Version `1.0.0rc2`. Schema `0009_controls`. Milestones M1 through M8 are in this tree. M5.2 is accepted for integration into `main` by [ADR 0013](docs/decisions/0013-execution-certainty-and-deployment-limits.md).
 
-This is a release candidate, not a production deployment and not a general-availability release. The supported runtime is one API process and one worker. The [operator checklist](docs/release/v1.0.md) is still open. Hardening notes for this candidate are in [implementation status](docs/status.md). No Git tag and no GitHub release are published from this repository state.
+This is a release candidate, not a production deployment and not a general-availability release. The supported runtime is one API process and one worker. The [operator checklist](docs/release/v1.0.md) is still open. Hardening notes for this candidate are in [implementation status](docs/status.md). Merging this candidate does not by itself publish a Git tag or GitHub release; that stays an explicit operator step.
 
 ## Start here
 
 | Need | Document |
 | --- | --- |
 | Find a document | [Documentation index](docs/README.md) |
+| See it in 2 minutes | `uv sync && uv run python scripts/apex_demo.py` — starts the local API, mints your `dev-user` token, prints the web-UI steps. No account, no provided token; your machine mints it, loopback only. |
 | Run it locally | [Development guide](docs/development.md) |
 | Evaluate the release candidate | [Tester guide](docs/testing.md) |
 | See milestone scope | [Milestones](docs/milestones.md) |

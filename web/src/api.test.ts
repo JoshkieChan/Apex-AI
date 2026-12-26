@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import {
   claimSubmit,
+  devTokenBody,
+  errorGuidance,
   interactionBody,
   keepConversation,
   responseText,
+  tokenFromResponse,
   turnsFromConversation,
 } from "./api";
 
@@ -78,5 +81,20 @@ describe("interaction request", () => {
 
   it("keeps the conversation id when a turn fails", () => {
     expect(keepConversation("conversation-1", true)).toBe("conversation-1");
+  });
+});
+
+describe("local dev token activation", () => {
+  it("mints for a seeded principal without embedding a token", () => {
+    expect(devTokenBody("dev-user")).toEqual({ subject: "dev-user" });
+    expect(tokenFromResponse({ access_token: "minted" })).toBe("minted");
+    expect(tokenFromResponse({})).toBe("");
+  });
+
+  it("explains expired or denied tokens instead of a raw error", () => {
+    expect(errorGuidance(401, "Token expired.")).toContain("expired");
+    expect(errorGuidance(401, "Token expired.")).toContain("1 hour");
+    expect(errorGuidance(404, "Not found.")).toContain("APEX_DEV_TOKEN_ISSUANCE");
+    expect(errorGuidance(500, "Boom.")).toBe("Boom.");
   });
 });
