@@ -80,3 +80,18 @@ pre,
 .authority-card p {
   margin: 0;
 }
+
+section form,
+.authority-card form {
+  margin-top: 0;
+}
+
+/* Result cards from a previous principal/token: visible as evidence of that
+   run, clearly not current. */
+.stale {
+  opacity: 0.55;
+}
+
+.stale-note {
+  font-style: italic;
+}

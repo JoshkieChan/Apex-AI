@@ -6,9 +6,22 @@ This file describes the code in the repository. It is not a roadmap disguised as
 
 The sections below are point-in-time verification records. Each one keeps the schema revision, pull-request state, and milestone scope that were true for the commit it names. A sentence there that M6 had not started, or that the schema was `0006_reliability`, describes that record.
 
-The current tree includes M1 through the M8 release candidate. The version is `1.0.0rc3`. The schema revision is `0009_controls`. ADR 0013 accepts M5.2 for integration into `main`. M6, M7, and M8 are in this tree. That acceptance is not production readiness. The operator checklist in `docs/release/v1.0.md` remains open. Milestone scope is summarized in `docs/milestones.md`.
+The current tree includes M1 through the M8 release candidate. The version is `1.0.0rc4`. The schema revision is `0009_controls`. ADR 0013 accepts M5.2 for integration into `main`. M6, M7, and M8 are in this tree. That acceptance is not production readiness. The operator checklist in `docs/release/v1.0.md` remains open. Milestone scope is summarized in `docs/milestones.md`.
 
-Authority-visibility pass (this candidate, `1.0.0rc3`): the web UI gained a
+Audit-fix pass (this candidate, `1.0.0rc4`): bootstrap values must be
+generated, at least 24 characters, with placeholders rejected; development
+tokens mint only for the seeded principals; the development PostgreSQL
+Compose file publishes on loopback only; and the current-facing docs and
+tester draft were corrected for clone-first setup, honest cold timing
+(about 5 minutes), prerequisites, the Windows path, `npm ci`, bootstrap
+bootstrap held in memory only with re-entry for the approver/denial checks
+when it is not held, a complete seeded-grants table, and
+narrowed claims (different-principal approval rather than four-eyes,
+approval payload binding, scoped direct grants, limited Vault). No schema
+revision changed; the operator checklist stays open. The rc3/rc2/rc1 passes
+below are historical records of those candidates.
+
+Authority-visibility pass (`1.0.0rc3`): the web UI gained a
 **See authority decide** panel that runs the tester-guide scenarios as real
 tasks with the loaded principal token and shows plain-language result cards
 (allowed+verified, denied with zero executions, approval required with

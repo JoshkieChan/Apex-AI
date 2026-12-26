@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from apex.authority.engine import AuthorityEngine
@@ -88,18 +89,60 @@ class ApprovalService:
         if approval.status != ApprovalStatus.pending.value:
             raise DomainError("approval_already_decided", "This approval is no longer pending.")
         if ensure_aware(approval.expires_at) <= now:
+            # Conditional update: only a still-pending row may expire, so a
+            # decision committed concurrently is never overwritten.
+            if not self._cas(
+                approval.id,
+                {
+                    "status": ApprovalStatus.expired.value,
+                    "decided_at": now,
+                },
+                expired_at=now,
+            ):
+                raise DomainError("approval_already_decided", "This approval is no longer pending.")
             approval.status = ApprovalStatus.expired.value
             approval.decided_at = now
-            self._session.flush()
             raise DomainError("approval_expired", "This approval has expired.")
         if decision not in {ApprovalStatus.approved.value, ApprovalStatus.rejected.value}:
             raise DomainError("invalid_decision", "Approval decision is not valid.")
+        if not self._cas(
+            approval.id,
+            {
+                "status": decision,
+                "decided_by_principal_id": approver_id,
+                "decided_at": now,
+                "reason": reason,
+            },
+            unexpired_at=now,
+        ):
+            raise DomainError("approval_already_decided", "This approval is no longer pending.")
         approval.status = decision
         approval.decided_by_principal_id = approver_id
         approval.decided_at = now
         approval.reason = reason
-        self._session.flush()
         return approval
+
+    def _cas(
+        self,
+        approval_id: str,
+        values: dict[str, Any],
+        *,
+        expired_at: datetime | None = None,
+        unexpired_at: datetime | None = None,
+    ) -> bool:
+        """Compare-and-swap a pending approval. The caller commits."""
+        statement = update(Approval).where(
+            Approval.id == approval_id,
+            Approval.status == ApprovalStatus.pending.value,
+        )
+        if expired_at is not None:
+            statement = statement.where(Approval.expires_at <= expired_at)
+        if unexpired_at is not None:
+            statement = statement.where(Approval.expires_at > unexpired_at)
+        result = self._session.execute(
+            statement.values(**values).execution_options(synchronize_session=False)
+        )
+        return isinstance(result, CursorResult) and result.rowcount == 1
 
     def cancel_pending_for_task(self, task_id: str, now: datetime) -> None:
         approvals = self._session.scalars(select(Approval).where(Approval.task_id == task_id))

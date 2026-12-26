@@ -55,6 +55,7 @@ def _raise_domain(exc: DomainError) -> NoReturn:
         "conflict": 409,
         "delegation_forbidden": 403,
         "delegation_exists": 409,
+        "idempotency_conflict": 409,
     }.get(exc.code, 400)
     raise ApiError(status, exc.code, exc.message) from exc
 

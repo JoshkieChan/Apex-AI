@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.0.0rc4
+
+Audit-fix release candidate. A role sweep (stranger tester, security,
+docs/claims, UI/UX, API, release) over `1.0.0rc3` produced fixes rather than
+new features. Development token issuance is hardened: the bootstrap value
+must be a generated value of at least 24 characters — empty, short, and
+placeholder values are rejected — and tokens are minted only for the seeded
+development principals. The development PostgreSQL Compose file publishes
+PostgreSQL on loopback only. Documentation now starts from a `git clone`,
+states honest cold-start timing (about 5 minutes post-to-aha, not 2),
+prerequisites (Python 3.12, uv, Node.js/npm, a second terminal, a free port
+8000), the Windows path (Git Bash/WSL or the web UI; Linux-tested, Windows
+reports welcome), `npm ci` for the web UI, and that the bootstrap value must
+be held in memory only for the tab session (never written to storage,
+clearable with Forget bootstrap), with re-entry from `.env` for the
+approver and denial checks when it is not held. Claims are narrowed to what the code does: approval is a
+different-principal mechanism, not a four-eyes guarantee; an approval binds
+the exact payload, bindings, and operation hash of one planned step; a
+grant's `resource_scope` filters delegated calls and approver eligibility,
+not the holder's direct calls; Vault is a limited read-only KV v2 lookup
+tested with a mock transport. The seeded-grants table in the development
+guide now lists every seeded grant. Stale current-facing references to
+earlier candidates (including the milestones page's "no Git tag, no GitHub
+release" line) are corrected; historical sections keep their original
+versions.
+
+Honest scope is unchanged from `1.0.0rc3`: deterministic mock provider by
+default, live providers unverified, dev auth loopback-only and not a public
+mint, schema revision `0009_controls`, not production or general
+availability. The operator checklist stays open.
+
 ## 1.0.0rc3
 
 Authority-visibility release candidate. A stranger-tester pass on `1.0.0rc2`

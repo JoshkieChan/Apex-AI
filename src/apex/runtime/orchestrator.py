@@ -120,6 +120,16 @@ class Orchestrator:
         Replaying the same idempotency key returns the existing task.
         """
         now = self.ctx.clock.now()
+        if idempotency_key:
+            existing = find_task_by_idempotency(self.ctx.session, principal_id, idempotency_key)
+            if existing is not None:
+                self._require_idempotency_fingerprint(
+                    existing,
+                    request_text=request_text,
+                    project_key=project_key,
+                    delegation_id=delegation_id,
+                )
+                return task_view(self.ctx.session, existing), False
         if delegation_id:
             delegation = self.ctx.session.get(Delegation, delegation_id)
             if (
@@ -129,10 +139,6 @@ class Orchestrator:
                 or ensure_aware(delegation.expires_at) <= now
             ):
                 raise DomainError("delegation_forbidden", "The delegation cannot be used.")
-        if idempotency_key:
-            existing = find_task_by_idempotency(self.ctx.session, principal_id, idempotency_key)
-            if existing is not None:
-                return task_view(self.ctx.session, existing), False
         task = Task(
             id=new_id(),
             principal_id=principal_id,
@@ -176,6 +182,12 @@ class Orchestrator:
             raced = find_task_by_idempotency(self.ctx.session, principal_id, idempotency_key)
             if raced is None:
                 raise
+            self._require_idempotency_fingerprint(
+                raced,
+                request_text=request_text,
+                project_key=project_key,
+                delegation_id=delegation_id,
+            )
             return task_view(self.ctx.session, raced), False
         with traced("apex.task.submit", task_id=task.id, principal_id=principal_id):
             self.advance(task.id)
@@ -213,13 +225,21 @@ class Orchestrator:
         reason: str,
     ) -> TaskView:
         """Record a decision and resume the originating task when the decision allows it."""
-        approval = self.approvals.decide(
-            approver_id=approver_id,
-            approval_id=approval_id,
-            decision=decision,
-            reason=reason,
-            now=self.ctx.clock.now(),
-        )
+        try:
+            approval = self.approvals.decide(
+                approver_id=approver_id,
+                approval_id=approval_id,
+                decision=decision,
+                reason=reason,
+                now=self.ctx.clock.now(),
+            )
+        except DomainError as exc:
+            if exc.code != "approval_expired":
+                raise
+            # Expiry is terminal. Commit it (and fail the task/goal) before
+            # re-raising, or the request rollback would strand both forever.
+            self._terminalize_expired_approval(approval_id)
+            raise
         self.ctx.session.add(
             TaskEvent(
                 id=new_id(),
@@ -764,10 +784,74 @@ class Orchestrator:
             raise DomainError("invalid_plan", "The task has no plan.")
         return plan, steps_for_plan(self.ctx.session, plan.id)
 
+    def _expire_pending_approvals(self, task_id: str) -> None:
+        """Expire due pending approvals for a task. The caller commits."""
+        now = self.ctx.clock.now()
+        self.ctx.session.execute(
+            update(Approval)
+            .where(
+                Approval.task_id == task_id,
+                Approval.status == ApprovalStatus.pending.value,
+                Approval.expires_at <= now,
+            )
+            .values(status=ApprovalStatus.expired.value, decided_at=now)
+            .execution_options(synchronize_session=False)
+        )
+
+    def _terminalize_expired_approval(self, approval_id: str) -> None:
+        """Commit approval expiry and fail its task/goal instead of stranding them."""
+        self.ctx.session.rollback()
+        approval = self.ctx.session.get(Approval, approval_id)
+        if approval is None:
+            return
+        task_id = approval.task_id
+        self._expire_pending_approvals(task_id)
+        self.ctx.session.expire(approval)
+        if approval.status != ApprovalStatus.expired.value:
+            self.ctx.session.rollback()
+            return
+        goal = self.ctx.session.scalar(select(Goal).where(Goal.task_id == task_id))
+        try:
+            if goal is not None and goal.status == "awaiting_approval":
+                CoordinationService(
+                    self.ctx.session,
+                    self.ctx.settings,
+                    self.ctx.registry,
+                    self.ctx.clock,
+                ).apply_approval_decision(goal.id, approval)
+            else:
+                task = get_task(self.ctx.session, task_id)
+                if task is not None and TaskStatus(task.status) not in IDLE_TASK_STATUSES:
+                    transition(
+                        self.ctx.session,
+                        task,
+                        TaskStatus.failed,
+                        event_type="task_failed",
+                        actor_id=task.principal_id,
+                        payload={"error_code": "approval_expired"},
+                        clock=self.ctx.clock,
+                        extra={
+                            "outcome_kind": OutcomeKind.rejected.value,
+                            "error_code": "approval_expired",
+                            "error_message": "This approval has expired.",
+                        },
+                    )
+            self.ctx.session.commit()
+        except DomainError:
+            self.ctx.session.rollback()
+
     def _fail(self, task_id: str, code: str, message: str) -> None:
         self.ctx.session.rollback()
         task = get_task(self.ctx.session, task_id)
-        if task is None or TaskStatus(task.status) in IDLE_TASK_STATUSES:
+        if task is None:
+            return
+        if code == "approval_expired":
+            # The rollback above discarded the flushed expiry; re-apply it so
+            # the approval does not stay pending beside a terminal task.
+            self._expire_pending_approvals(task_id)
+        if TaskStatus(task.status) in IDLE_TASK_STATUSES:
+            if code == "approval_expired":
+                self.ctx.session.commit()
             return
         outcome = _outcome_for(code)
         target = TaskStatus.uncertain if code == "outcome_uncertain" else TaskStatus.failed
@@ -819,6 +903,25 @@ class Orchestrator:
             .values(lease_owner=None, lease_expires_at=None)
         )
         self.ctx.session.commit()
+
+    @staticmethod
+    def _require_idempotency_fingerprint(
+        existing: Task,
+        *,
+        request_text: str,
+        project_key: str | None,
+        delegation_id: str | None,
+    ) -> None:
+        """A replayed key must carry the same request, not a different one."""
+        if (
+            existing.request_text != request_text
+            or existing.project_key != project_key
+            or existing.delegation_id != delegation_id
+        ):
+            raise DomainError(
+                "idempotency_conflict",
+                "The idempotency key was already used for a different request.",
+            )
 
     def _require_task(self, task_id: str) -> Task:
         task = get_task(self.ctx.session, task_id)

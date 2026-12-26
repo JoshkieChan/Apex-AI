@@ -2,16 +2,22 @@ import { describe, expect, it } from "vitest";
 
 import {
   AUTHORITY_CHECKS,
+  allVerificationChecksPassed,
   authorityTaskBody,
   claimSubmit,
+  cleanMockEcho,
+  decodeTokenClaims,
   delegationBody,
-  summarizeRefusal,
-  summarizeTask,
   devTokenBody,
   errorGuidance,
+  formatTokenExpiry,
   interactionBody,
+  isCardStale,
+  isDuplicateAnswer,
   keepConversation,
   responseText,
+  summarizeRefusal,
+  summarizeTask,
   tokenFromResponse,
   turnsFromConversation,
 } from "./api";
@@ -113,7 +119,7 @@ describe("authority panel", () => {
     });
     const delegation = delegationBody(new Date("2026-12-25T00:00:00Z"));
     expect(delegation.permission_key).toBe("authority.approve");
-    expect(delegation.delegate_subject).toBe("dev-user");
+    expect(delegation.delegate_subject).toBe("dev-restricted");
   });
 
   it("summarizes allowed+verified, denied, and awaiting-approval truthfully", () => {
@@ -160,5 +166,150 @@ describe("authority panel", () => {
     const card = summarizeRefusal(403, "delegation_forbidden", "Control-plane permissions cannot be delegated.");
     expect(card.decision).toContain("Refused by authority");
     expect(card.status).toContain("delegation_forbidden");
+  });
+});
+
+describe("rc4 audit fixes", () => {
+  it("delegates to a different principal so refusal proves non-delegable control plane", () => {
+    const delegation = delegationBody(new Date("2026-12-25T00:00:00Z"));
+    // Not dev-user: the guided runner is dev-user, and self-delegation is
+    // refused before the control-plane check, which would prove nothing.
+    expect(delegation.delegate_subject).toBe("dev-restricted");
+    expect(delegation.permission_key).toBe("authority.approve");
+    const guidance = AUTHORITY_CHECKS.find((check) => check.id === "delegation")!.guidance;
+    expect(guidance).toContain("dev-restricted");
+    expect(guidance).toContain("non-delegable");
+  });
+
+  it("describes approval as a different-principal mechanism", () => {
+    const approval = AUTHORITY_CHECKS.find((check) => check.id === "approval")!;
+    expect(approval.title).toContain("different principal");
+    expect(approval.guidance).toContain("different-principal");
+    expect(approval.guidance).toContain("authority.approve");
+    for (const check of AUTHORITY_CHECKS) {
+      expect(`${check.title} ${check.guidance}`).not.toMatch(/four-eyes|two-person/i);
+    }
+  });
+
+  it("says verified only when every verification check passed", () => {
+    const base = {
+      id: "t",
+      status: "completed",
+      outcome_kind: "executed",
+      executions: [{ capability_id: "text.analyze", status: "completed" }],
+    };
+    const passed = {
+      status: "passed",
+      summary: "ok",
+      checks: [{ name: "a", passed: true, detail: "" }],
+    };
+    const failedCheck = {
+      status: "passed",
+      summary: "claims passed",
+      checks: [
+        { name: "a", passed: true, detail: "" },
+        { name: "b", passed: false, detail: "no" },
+      ],
+    };
+    const failedVerification = {
+      status: "failed",
+      summary: "no",
+      checks: [{ name: "a", passed: false, detail: "" }],
+    };
+
+    expect(allVerificationChecksPassed([passed])).toBe(true);
+    expect(allVerificationChecksPassed([passed, failedCheck])).toBe(false);
+    expect(allVerificationChecksPassed([passed, failedVerification])).toBe(false);
+    expect(allVerificationChecksPassed([])).toBe(false);
+    expect(
+      allVerificationChecksPassed([{ status: "passed", summary: "empty", checks: [] }]),
+    ).toBe(false);
+
+    expect(summarizeTask({ ...base, verifications: [passed] }).decision).toContain("verified");
+    const mixed = summarizeTask({ ...base, verifications: [passed, failedCheck] });
+    expect(mixed.decision).not.toContain("and verified");
+    expect(mixed.decision).toContain("verification did not fully pass");
+    expect(summarizeTask({ ...base, verifications: [] }).decision).toBe("Allowed and executed");
+  });
+
+  it("stamps cards with the principal they ran as and detects staleness", () => {
+    const card = summarizeTask(
+      { id: "t", status: "completed", outcome_kind: "executed", executions: [], verifications: [] },
+      "dev-user",
+    );
+    expect(card.ranAs).toBe("Ran as dev-user");
+    expect(isCardStale(card, "dev-user", true)).toBe(false);
+    expect(isCardStale(card, "dev-restricted", true)).toBe(true);
+    expect(isCardStale(card, null, false)).toBe(true);
+
+    const refusal = summarizeRefusal(
+      403,
+      "delegation_forbidden",
+      "Control-plane permissions cannot be delegated.",
+      "dev-user",
+      "Attempted to delegate authority.approve to dev-restricted.",
+    );
+    expect(refusal.ranAs).toBe("Ran as dev-user");
+    expect(refusal.detail).toContain("dev-restricted");
+    expect(refusal.detail).toContain("Control-plane permissions cannot be delegated.");
+  });
+
+  it("decodes token subject and expiry for display, rejecting malformed tokens", () => {
+    const payload = btoa(JSON.stringify({ sub: "dev-user", exp: 1_800_000_000 }))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+    expect(decodeTokenClaims(`header.${payload}.signature`)).toEqual({
+      subject: "dev-user",
+      expiresAt: 1_800_000_000_000,
+    });
+    expect(decodeTokenClaims("not-a-jwt")).toEqual({ subject: null, expiresAt: null });
+    expect(decodeTokenClaims("a.!!!.c")).toEqual({ subject: null, expiresAt: null });
+    expect(decodeTokenClaims("")).toEqual({ subject: null, expiresAt: null });
+  });
+
+  it("formats token expiry as a clock time with time remaining, or expired", () => {
+    const now = new Date("2026-12-25T12:00:00").getTime();
+    expect(formatTokenExpiry(now + 58 * 60_000, now)).toContain("in about 58 minutes");
+    expect(formatTokenExpiry(now - 60_000, now)).toContain("expired");
+    expect(formatTokenExpiry(now + 20_000, now)).toContain("in about 1 minute");
+    expect(formatTokenExpiry(null, now)).toContain("expiry unknown");
+  });
+
+  it("replaces the mock turns:N prefix with a plain mock-echo label", () => {
+    expect(cleanMockEcho("turns:0 hello")).toBe("[mock echo — 0 earlier turns in history] hello");
+    expect(cleanMockEcho("turns:1 hello")).toBe("[mock echo — 1 earlier turn in history] hello");
+    expect(cleanMockEcho("a real answer")).toBe("a real answer");
+    expect(
+      responseText({
+        id: "i",
+        conversation_id: "c",
+        parts: [{ kind: "text", text: "turns:2 echoed" }],
+      }).answer,
+    ).toContain("[mock echo");
+    expect(
+      turnsFromConversation([{ request_text: "hi", parts: [{ kind: "text", text: "turns:0 hi" }] }])[1]
+        .text,
+    ).not.toContain("turns:");
+  });
+
+  it("detects a response that would duplicate the last assistant turn", () => {
+    const turns = [
+      { role: "user" as const, text: "hi" },
+      { role: "assistant" as const, text: "[mock echo — 0 earlier turns in history] hi" },
+    ];
+    expect(isDuplicateAnswer(turns, turns[1].text)).toBe(true);
+    expect(isDuplicateAnswer(turns, "something else")).toBe(false);
+    expect(isDuplicateAnswer([], "hi")).toBe(false);
+    expect(isDuplicateAnswer(turns, "")).toBe(false);
+    // A non-mock provider answer is never relabeled as a mock echo.
+    expect(
+      responseText({
+        id: "i",
+        conversation_id: "c",
+        provider: "anthropic",
+        parts: [{ kind: "text", text: "turns:2 is what the user asked about" }],
+      }).answer,
+    ).toBe("turns:2 is what the user asked about");
   });
 });

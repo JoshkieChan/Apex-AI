@@ -4,17 +4,42 @@ Apex is a provider-independent intelligence and execution runtime. One system co
 
 A request becomes a typed intent, a plan limited to registered capabilities, an authority decision, a controlled execution, an independent verification, and a persisted history. Model output cannot add a capability, skip approval, or mark a check passed. The default is deny.
 
+## Try it (about 5 minutes from a cold start)
+
+Prerequisites: Python 3.12 and [uv](https://docs.astral.sh/uv/); Node.js with npm for the web UI, which runs in a second terminal while the demo keeps running in the first. Budget about 5 minutes from cloning to the authority checks on a cold machine — dependency downloads dominate; it is faster once cached. Port 8000 must be free: the demo API binds `127.0.0.1:8000`, so stop anything already using it first.
+
+```bash
+git clone https://github.com/JoshkieChan/Apex-AI.git
+cd Apex-AI
+uv sync
+uv run python scripts/apex_demo.py
+```
+
+The demo prepares a loopback-only SQLite setup (generating a strong local bootstrap value for you — it is never printed), starts the API, mints a `dev-user` token, and prints the web-UI steps. There is no account and no provided token; your machine mints it, loopback only, and it expires in 1 hour. In a second terminal:
+
+```bash
+cd web && npm ci && npm run dev
+```
+
+Open the printed URL, paste the token, and run the **See authority decide** checks: allowed+verified, denial, approval, delegation. If you mint through the UI helper, the bootstrap value is held in memory only for the tab session (never written to storage; **Forget bootstrap** clears it), so the approver and denial checks can mint for their principals without re-entry. If you instead paste the demo token, forget the value, or reload the tab, re-enter it from the `APEX_DEV_TOKEN_BOOTSTRAP=` line in `.env` for those checks — that re-entry is expected, not a failure.
+
+On Windows, use Git Bash or WSL for the shell commands in the guides, or skip the shell scenarios and use the web UI. Development and testing so far are Linux-based; Windows reports are welcome (see the tester guide).
+
+Full guides: [development](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/development.md) · [tester guide](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md) · [release candidate](https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc4)
+
 ## What the current tree does
 
 - Runs a task through interpretation, planning, execution, and deterministic verification.
-- Authenticates callers with RS256 bearer tokens, then applies grants, one-hop delegation, and approval by a different principal.
+- Authenticates callers with RS256 bearer tokens, then applies grants, one-hop delegation, and approval by a different principal. That is a different-principal mechanism, not a four-eyes guarantee: in the local demo one person holds every seeded principal, and a real deployment only gets separation of people if different people hold the principals.
 - Stores governed memory separately from model transcripts. A memory row is not a grant.
 - Coordinates a fixed set of goals and resumes `planned` and `running` goals with one worker.
 - Accepts text, images, and short audio through one interaction service. Tests use the mock provider.
 - Records connections for an in-process MCP fixture, a reference inventory, and a reference device. Discovery does not execute.
 - Lets an operator hold new execution. A hold does not replay uncertain work.
 
-Remote MCP is limited to an explicitly registered Streamable HTTP server. A non-idempotent call that may already have been sent stays uncertain and is not replayed. Live OpenAI, Anthropic, Vault, OIDC, and third-party accounts are not part of the tested path.
+Remote MCP is limited to an explicitly registered Streamable HTTP server. A non-idempotent call that may already have been sent stays uncertain and is not replayed. Live OpenAI, Anthropic, Vault, OIDC, and third-party accounts are not part of the tested path. Vault support is a limited, read-only KV v2 lookup tested against a mock transport, not a live Vault deployment.
+
+Narrower limits worth knowing before you rely on a claim: an approval binds the exact canonical payload, bindings, and operation hash of one planned step — change any of them and a new approval is required, and a consumed approval cannot authorize another attempt. A grant's `resource_scope` filters delegated calls (and approver eligibility); direct calls by the grant holder are not filtered by that scope. The development token issuer mints tokens only for the seeded development principals, only from loopback, and only with a strong bootstrap value (at least 24 characters; placeholders are rejected). The development PostgreSQL Compose file publishes PostgreSQL on loopback only.
 
 ## Architecture
 
@@ -22,16 +47,16 @@ The API and the worker share PostgreSQL, the registry, and the authority rules. 
 
 ## Status
 
-Version `1.0.0rc3`. Schema `0009_controls`. Milestones M1 through M8 are in this tree. M5.2 is accepted for integration into `main` by [ADR 0013](docs/decisions/0013-execution-certainty-and-deployment-limits.md).
+Version `1.0.0rc4`. Schema `0009_controls`. Milestones M1 through M8 are in this tree. M5.2 is accepted for integration into `main` by [ADR 0013](docs/decisions/0013-execution-certainty-and-deployment-limits.md).
 
-This is a release candidate, not a production deployment and not a general-availability release. The supported runtime is one API process and one worker. The [operator checklist](docs/release/v1.0.md) is still open. Hardening notes for this candidate are in [implementation status](docs/status.md). Merging this candidate does not by itself publish a Git tag or GitHub release; that stays an explicit operator step.
+This is a release candidate, not a production deployment and not a general-availability release. The supported runtime is one API process and one worker. The [operator checklist](docs/release/v1.0.md) is still open. Hardening notes for this candidate are in [implementation status](docs/status.md). Publishing a Git tag or GitHub release stays an explicit operator step; merging code does not do it.
 
 ## Start here
 
 | Need | Document |
 | --- | --- |
 | Find a document | [Documentation index](docs/README.md) |
-| See it in 2 minutes | Needs Python 3.12 + uv (Node.js for the web UI, second terminal). `uv sync && uv run python scripts/apex_demo.py` — starts the local API, mints your `dev-user` token, prints the web-UI steps. No account, no provided token; your machine mints it, loopback only. Then run the UI's authority checks: allowed+verified, denial, approval, delegation. |
+| See it work | The clone + demo commands above (about 5 minutes cold). Then run the UI's authority checks: allowed+verified, denial, approval, delegation. |
 | Run it locally | [Development guide](docs/development.md) |
 | Evaluate the release candidate | [Tester guide](docs/testing.md) |
 | See milestone scope | [Milestones](docs/milestones.md) |

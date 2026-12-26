@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -9,9 +11,10 @@ from sqlalchemy.orm import Session
 from tests.conftest import auth
 
 from apex.capabilities.builtins import build_default_registry
+from apex.clock import utcnow
 from apex.coordination.graph import AgentRule, GraphNode, validate_graph
 from apex.errors import DomainError
-from apex.persistence.models import Execution, GoalSubtask, LogicalAgent, PlanStep
+from apex.persistence.models import Approval, Execution, GoalSubtask, LogicalAgent, PlanStep
 
 PARALLEL = "Coordinate: count the words in 'alpha beta' and count the words in 'gamma'"
 SEQUENTIAL = (
@@ -182,6 +185,33 @@ def test_rejected_export_approval_fails_the_goal_without_the_adapter(client: Tes
     assert goal["error_code"] == "approval_rejected"
     assert goal["task_status"] == "failed"
     assert all(row["execution_id"] is None for row in goal["subtasks"])
+
+
+def test_expired_export_approval_fails_the_goal_terminally(client: TestClient) -> None:
+    body = _goal(client, EXPORT)
+    task = client.get(f"/v1/tasks/{body['task_id']}", headers=auth()).json()
+    approval_id = task["approvals"][0]["id"]
+    with client.app.state.session_factory() as session:
+        approval = session.get(Approval, approval_id)
+        assert approval is not None
+        approval.expires_at = utcnow() - timedelta(minutes=1)
+        session.commit()
+    expired = client.post(
+        f"/v1/approvals/{approval_id}/decision",
+        headers=auth("dev-approver"),
+        json={"decision": "approved", "reason": "Too late."},
+    )
+    assert expired.status_code == 409
+    assert expired.json()["error"] == "approval_expired"
+    goal = client.get(f"/v1/goals/{body['id']}", headers=auth()).json()
+    assert goal["status"] == "failed"
+    assert goal["error_code"] == "approval_expired"
+    assert goal["task_status"] == "failed"
+    assert all(row["execution_id"] is None for row in goal["subtasks"])
+    with client.app.state.session_factory() as session:
+        stored = session.get(Approval, approval_id)
+        assert stored is not None
+        assert stored.status == "expired"
 
 
 def test_approved_export_completes_only_after_the_verifier_passes(client: TestClient) -> None:

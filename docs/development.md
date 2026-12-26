@@ -1,6 +1,17 @@
 # Development
 
-Local setup for the release candidate. Production identity, secret custody, and deployment choices stay in [operations](operations/README.md) and the [release candidate](release/v1.0.md).
+Local setup for the `1.0.0rc4` release candidate. Production identity, secret custody, and deployment choices stay in [operations](operations/README.md) and the [release candidate](release/v1.0.md).
+
+Starting from nothing? Clone first — every command below runs inside the clone:
+
+```bash
+git clone https://github.com/JoshkieChan/Apex-AI.git
+cd Apex-AI
+```
+
+Repository: https://github.com/JoshkieChan/Apex-AI · Release: https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc4 · Tester guide: https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md
+
+Budget about 5 minutes from clone to the authority checks on a cold machine (dependency downloads dominate; faster once cached). Port 8000 must be free — the demo/API binds `127.0.0.1:8000`, so stop anything already using it before you start, or startup will fail or, worse, you will talk to the wrong process.
 
 ## Prerequisites
 
@@ -8,10 +19,16 @@ Local setup for the release candidate. Production identity, secret custody, and 
 - [uv](https://docs.astral.sh/uv/)
 - Docker, only for the PostgreSQL path and the deployment probe. The SQLite
   quickstart below does not need it.
-- Node.js, for the web UI (and if you change `web/`); the UI runs in a
-  second terminal while the API/demo keeps running in the first
+- Node.js with npm, for the web UI (and if you change `web/`); the UI runs
+  in a second terminal while the API/demo keeps running in the first
 - `curl` for the examples (`curl.exe` on Windows PowerShell, where plain
   `curl` is an alias for a different command)
+
+Windows: use Git Bash or WSL for the shell commands in this guide and the
+tester guide, or skip the shell scenarios and use the web UI. Development
+and testing so far are Linux-based — the Windows path is not the tested
+path, and Windows reports (what worked, where you stopped) are welcome via
+the tester issue template.
 
 Tests must run without a paid API key. The mock provider is the model fixture.
 
@@ -21,7 +38,7 @@ This is the fastest way to evaluate the release candidate. It uses a local
 SQLite file instead of PostgreSQL; the supported deployment topology remains
 one API process, one worker, and PostgreSQL (see below).
 
-**Fastest path — one command.** After `uv sync`, run:
+**Fastest path.** After cloning (above) and `uv sync`, run:
 
 ```bash
 uv run python scripts/apex_demo.py
@@ -29,27 +46,47 @@ uv run python scripts/apex_demo.py
 
 It creates a loopback-only `.env` and development keys if they do not exist
 (it never overwrites yours), migrates the SQLite database, starts the API on
-`http://127.0.0.1:8000`, mints a `dev-user` bearer token, and prints the token
-with the exact web-UI steps. There is no account and no provided token: your
-own local API mints it, it expires in 1 hour, and development auth must never
-be exposed beyond loopback. Press Ctrl-C to stop. The manual steps below do
-the same thing piece by piece.
+`http://127.0.0.1:8000` (port 8000 must be free), mints a `dev-user` bearer
+token, and prints the token with the exact web-UI steps. There is no account
+and no provided token: your own local API mints it, it expires in 1 hour,
+and development auth must never be exposed beyond loopback. The demo
+generates a strong bootstrap value into `.env` and never prints it; you will
+need that value again in the web UI. If you mint through the UI helper it is
+held in memory only for the tab session (never written to storage; **Forget
+bootstrap** clears it), so the approver and denial checks mint without
+re-entry. If you paste the demo token instead, forget the value, or reload
+the tab, re-enter it from the `APEX_DEV_TOKEN_BOOTSTRAP=` line in `.env` for
+those checks. Press Ctrl-C to stop. The manual steps below do the same thing
+piece by piece.
 
 ```bash
 uv sync
 cp .env.example .env        # PowerShell: copy .env.example .env
 ```
 
-Then edit `.env` and set these values (everything else can stay as shipped):
+First generate a strong bootstrap value — at least 24 characters, generated,
+not invented and not a placeholder. Empty, short, and placeholder values
+(such as `change-me`) are rejected:
+
+```bash
+uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Then edit `.env`, paste the generated value as `APEX_DEV_TOKEN_BOOTSTRAP`,
+and set these values (everything else can stay as shipped):
 
 ```ini
 APEX_DATABASE_URL=sqlite+pysqlite:///./apex.local.db
 APEX_AUTH_PUBLIC_KEY_FILE=./dev-public.pem
 APEX_AUTH_PRIVATE_KEY_FILE=./dev-private.pem
 APEX_DEV_TOKEN_ISSUANCE=true
-APEX_DEV_TOKEN_BOOTSTRAP=choose-your-own-local-value
+APEX_DEV_TOKEN_BOOTSTRAP=<paste-the-generated-value-here>
 APEX_CORS_ORIGINS=http://127.0.0.1:5173,http://localhost:5173
 ```
+
+Keep the bootstrap value in `.env` only: never commit it, never paste it
+into an issue. In the web UI it is held in memory only for the tab session;
+when it is not held, re-enter it for the approver and denial checks.
 
 The CORS line is what lets the local web UI (Vite, port 5173) call the API
 from your browser. Without it the UI loads but every request is blocked by
@@ -79,12 +116,15 @@ The API listens on `http://127.0.0.1:8000`.
 
 **Mint your token now — this is the key to everything below.** There is no
 account and nobody sends you a token; your local API mints one when you
-present the bootstrap value you chose in `.env`:
+present the bootstrap value from `.env` (set `BOOTSTRAP` to the
+`APEX_DEV_TOKEN_BOOTSTRAP=` value first; do not paste the value into shared
+logs or issues). Tokens are minted only for the seeded development
+principals listed under Configuration — arbitrary subjects are refused:
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/v1/dev/tokens \
   -H "Content-Type: application/json" \
-  -H "X-Apex-Dev-Bootstrap: choose-your-own-local-value" \
+  -H "X-Apex-Dev-Bootstrap: $BOOTSTRAP" \
   -d '{"subject":"dev-user"}'
 ```
 
@@ -96,12 +136,20 @@ the principal to use first: it may run `text.analyze` and `records.lookup`,
 and needs approval from a different principal for export/update. The other
 seeded principals are listed under Configuration below.
 
-**Optional web UI.** From `web/`, run `npm install`, then `npm run dev`, and
+**Optional web UI.** In a second terminal, from `web/`, run `npm ci` (the
+lockfile-exact install; use it instead of `npm install` so you test what
+this tree pins), then `npm run dev`, and
 open the printed URL. Either paste the token above into the **Bearer token**
 field, or use the UI's **Get local dev token** helper: enter the bootstrap
 value from your `.env`, pick `dev-user`, and it mints and loads the token for
-you (the bootstrap value is not stored). Send stays disabled until a token is
-loaded — that is default-deny working, not a broken page. Then use the
+you (the bootstrap value is then held in memory only for the tab session,
+never written to storage; **Forget bootstrap** clears it). Send stays
+disabled until a token is loaded — that is default-deny working, not a
+broken page. With the value held, minting for another principal needs no
+re-entry — `dev-approver` to complete the approval check, and
+`dev-restricted` or `dev-denied` for the denial check. If you pasted a
+token instead, forgot the value, or reloaded the tab, re-enter it from
+`.env` for those mints. Then use the
 **2. See authority decide** panel: run allowed+verified, approval, and
 delegation as `dev-user`, switch to `dev-restricted` or `dev-denied` for the
 denial check (switching principals starts a fresh conversation). The chat
@@ -120,8 +168,10 @@ Alembic so both tools migrate and use the same database.
 
 ## Setup: PostgreSQL with Docker
 
-This Compose file starts PostgreSQL only. It uses host port 5432 and the volume
-`apex_pg_data`. It does not start the API or the worker.
+This Compose file starts PostgreSQL only. It publishes PostgreSQL on
+loopback only (`127.0.0.1:5432`) and uses the volume `apex_pg_data`. Do not
+widen that binding — the development database password is a local-only
+value. It does not start the API or the worker.
 
 ```bash
 uv sync
@@ -130,8 +180,9 @@ docker compose -f infrastructure/docker/compose.yaml up -d
 ```
 
 Keep the shipped `APEX_DATABASE_URL` (it points at the Compose database), set
-the key-file, token-issuance, and bootstrap values exactly as in the SQLite
-quickstart, generate the key pair, then export the database URL so Alembic
+the key-file, token-issuance, and generated bootstrap values (at least 24
+characters, placeholders rejected) exactly as in the SQLite quickstart,
+generate the key pair, then export the database URL so Alembic
 migrates PostgreSQL rather than its SQLite fallback:
 
 ```bash
@@ -150,7 +201,7 @@ The local API finishes an eligible goal inside the request when `APEX_DEFER_GOAL
 The browser client is optional and is covered in the quickstart above (mint a
 `dev-user` token first, or use its **Get local dev token** helper). It uses
 the same API, holds no provider key, and defaults to
-`http://127.0.0.1:8000`. For web development, `npm test`, `npm run typecheck`,
+`http://127.0.0.1:8000`. For web development, `npm ci` once, then `npm test`, `npm run typecheck`,
 and `npm run build` run from `web/`.
 
 ## Configuration
@@ -161,20 +212,27 @@ Development principals are seeded when `APEX_SEED_DEV_PRINCIPALS=true`:
 
 | External key | Grants |
 | --- | --- |
-| `dev-user` | `text.analyze` allow; `records.lookup` allow; `records.export` and `records.update` require approval |
+| `dev-user` | `text.analyze` allow; `records.lookup` allow; `records.export` and `records.update` require approval; `operations.reconcile` allow; `memory.read`, `memory.create`, `memory.update`, `memory.delete` allow |
 | `dev-restricted` | none |
-| `dev-approver` | `authority.approve` allow, `authority.grant` allow, `text.analyze` allow |
+| `dev-approver` | `authority.approve` allow, `authority.grant` allow, `text.analyze` allow, `memory.read` allow, `memory.manage` allow, `memory.verify` allow, `operations.suspend` allow |
 | `dev-registrar` | `capability.register` allow |
 | `dev-denied` | `text.analyze` deny |
 
-Local signing runs when `APEX_DEV_AUTH_ENABLED=true` and the issuer, audience, and both PEM keys are set. `POST /v1/dev/tokens` also requires `APEX_DEV_TOKEN_ISSUANCE=true` and an `X-Apex-Dev-Bootstrap` header matching `APEX_DEV_TOKEN_BOOTSTRAP`, from a loopback peer. Without the header the route answers 404, the same as when issuance is disabled. It is refused when `APEX_ENVIRONMENT=production`. `X-Apex-Principal` is not an identity.
+That table is the complete seeded set. The development token issuer mints
+only for these seeded principals. Note also what a grant's
+`resource_scope` does and does not do: it filters delegated calls and
+approver eligibility, but direct calls by the grant holder are not filtered
+by that scope. And approval is a different-principal mechanism, not a
+four-eyes guarantee — locally one person holds every seeded principal.
+
+Local signing runs when `APEX_DEV_AUTH_ENABLED=true` and the issuer, audience, and both PEM keys are set. `POST /v1/dev/tokens` also requires `APEX_DEV_TOKEN_ISSUANCE=true` and an `X-Apex-Dev-Bootstrap` header matching `APEX_DEV_TOKEN_BOOTSTRAP`, from a loopback peer, for one of the seeded principals above. The bootstrap value must be generated and at least 24 characters; empty, short, and placeholder values are rejected — generate one with `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"`. Without the header the route answers 404, the same as when issuance is disabled. It is refused when `APEX_ENVIRONMENT=production`. `X-Apex-Principal` is not an identity.
 
 ```bash
 curl -s http://127.0.0.1:8000/v1/health
 curl -s http://127.0.0.1:8000/ready
 curl -s -X POST http://127.0.0.1:8000/v1/dev/tokens \
   -H "Content-Type: application/json" \
-  -H "X-Apex-Dev-Bootstrap: choose-your-own-local-value" \
+  -H "X-Apex-Dev-Bootstrap: $BOOTSTRAP" \
   -d '{"subject":"dev-user"}'
 ```
 
@@ -230,7 +288,7 @@ uv run pytest tests/integration/test_migrations.py
 
 `uv run python -m tests.integration.deployment_probe` is the disposable deployment check. `uv run python -m tests.integration.backup_restore` is the disposable dump and restore check. Neither one completes the operator checklist. The class of each checklist item is in [the v1.0 candidate](release/v1.0.md). Which cases gate the candidate is listed in [evaluation](engineering/evaluation.md). Do not point `APEX_POSTGRES_TEST_URL` at the development database `apex` when the test downgrades or drops it. Use a disposable database.
 
-For the web client: `npm test`, `npm run typecheck`, and `npm run build` from `web/`.
+For the web client: `npm ci`, then `npm test`, `npm run typecheck`, and `npm run build` from `web/`.
 
 ## Contribution
 

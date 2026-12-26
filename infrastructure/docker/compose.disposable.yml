@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: apex
       POSTGRES_DB: apex
     ports:
-      - "55432:5432"
+      - "127.0.0.1:55432:5432"
     volumes:
       - apex_m51_disposable:/var/lib/postgresql/data
     healthcheck:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -54,6 +55,8 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     install_connector_checks()
     app = FastAPI(title="Apex AI", version=__version__)
     app.state.settings = resolved
+    app.state.dev_token_mint_lock = threading.Lock()
+    app.state.dev_token_mint_attempts = {}
     app.state.engine = database
     app.state.session_factory = factory
     app.state.registry = build_default_registry()

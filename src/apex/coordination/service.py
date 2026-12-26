@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from apex.authority.approvals import ApprovalService
 from apex.authority.engine import AuthorityEngine
 from apex.capabilities.registry import CapabilityRegistry
-from apex.clock import Clock
+from apex.clock import Clock, ensure_aware
 from apex.config import Settings
 from apex.contracts.schemas import (
     ApprovalStatus,
@@ -297,17 +297,21 @@ class CoordinationService:
                     clock=self._clock,
                 )
             return
-        if approval.status != ApprovalStatus.rejected.value:
+        if approval.status not in {
+            ApprovalStatus.rejected.value,
+            ApprovalStatus.expired.value,
+        }:
             return
+        error_code = f"approval_{approval.status}"
         if subtask is not None and subtask.status == "awaiting_approval":
             subtask.status = "failed"
-            subtask.error_code = "approval_rejected"
+            subtask.error_code = error_code
             subtask.updated_at = now
         self._set_status(goal, "failed")
-        goal.error_code = "approval_rejected"
+        goal.error_code = error_code
         goal.result_payload = self._aggregate(self._subtasks(goal.id))
-        self._fail_task(task, "approval_rejected")
-        self._event(goal, "goal_failed", None, {"error_code": "approval_rejected"})
+        self._fail_task(task, error_code)
+        self._event(goal, "goal_failed", None, {"error_code": error_code})
 
     def exhaust(self, goal_id: str) -> None:
         """Stop a goal that has used its recovery budget. It does not start work."""
@@ -623,6 +627,17 @@ class CoordinationService:
         approval: Approval | None = None
         if decision == Decision.require_approval:
             approval = approval_for_step_hash(self._session, step.id, step.operation_hash)
+            if (
+                approval is not None
+                and approval.status == ApprovalStatus.pending.value
+                and ensure_aware(approval.expires_at) <= self._clock.now()
+            ):
+                approval.status = ApprovalStatus.expired.value
+                approval.decided_at = self._clock.now()
+                self._close(invocation, "failed", None, "approval_expired")
+                subtask.status = "failed"
+                subtask.error_code = "approval_expired"
+                return True
             if approval is None or approval.status == ApprovalStatus.pending.value:
                 if approval is None:
                     ApprovalService(
@@ -643,8 +658,9 @@ class CoordinationService:
                 return False
             if approval.status != ApprovalStatus.approved.value:
                 code = (
-                    "approval_rejected"
-                    if approval.status == ApprovalStatus.rejected.value
+                    f"approval_{approval.status}"
+                    if approval.status
+                    in {ApprovalStatus.rejected.value, ApprovalStatus.expired.value}
                     else "approval_required"
                 )
                 self._close(invocation, "failed", None, code)

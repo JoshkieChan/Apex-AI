@@ -4,53 +4,67 @@ import {
   AUTHORITY_CHECKS,
   DEV_PRINCIPALS,
   authorityTaskBody,
-  delegationBody,
-  summarizeRefusal,
-  summarizeTask,
   claimSubmit,
+  decodeTokenClaims,
+  delegationBody,
   devTokenBody,
+  formatTokenExpiry,
   interactionBody,
+  isCardStale,
+  isDuplicateAnswer,
   keepConversation,
   readError,
   responseText,
+  summarizeRefusal,
+  summarizeTask,
   tokenFromResponse,
   turnsFromConversation,
   type AuthorityCard,
   type AuthorityCheck,
   type ConversationTurn,
-  type TaskResponse,
   type InputPart,
+  type TaskResponse,
 } from "./api";
 import { recordingToWav } from "./wav";
 
 const apiBase = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
 
 export function App() {
-  const [token, setToken] = useState(sessionStorage.getItem("apex-token") ?? "");
+  // Token, bootstrap value, and conversation id live in memory only for this
+  // tab session. Nothing here is written to browser storage, so reloading
+  // the page clears all three.
+  const [token, setToken] = useState("");
+  const [loadedPrincipal, setLoadedPrincipal] = useState<string | null>(null);
+  const [tokenExpiresAt, setTokenExpiresAt] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const [text, setText] = useState("");
   const [images, setImages] = useState<File[]>([]);
   const [audio, setAudio] = useState<File | null>(null);
   const [recordState, setRecordState] = useState("idle");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [chatError, setChatError] = useState("");
   const [transcript, setTranscript] = useState("");
   const [answer, setAnswer] = useState("");
   const [speechError, setSpeechError] = useState("");
   const [audioUrl, setAudioUrl] = useState("");
   const [wantAudio, setWantAudio] = useState(false);
-  const [conversationId, setConversationId] = useState(
-    sessionStorage.getItem("apex-conversation") ?? "",
-  );
+  const [conversationId, setConversationId] = useState("");
   const [turns, setTurns] = useState<ConversationTurn[]>([]);
   const [historyError, setHistoryError] = useState("");
   const [bootstrap, setBootstrap] = useState("");
+  // True once a mint succeeded with this bootstrap value: it is then retained
+  // in memory for reuse (approval step) until forgotten.
+  const [bootstrapHeld, setBootstrapHeld] = useState(false);
   const [principal, setPrincipal] = useState<string>("dev-user");
   const [tokenStatus, setTokenStatus] = useState("");
+  const [tokenError, setTokenError] = useState("");
   const [providerInfo, setProviderInfo] = useState("");
   const [authorityCards, setAuthorityCards] = useState<Record<string, AuthorityCard>>({});
+  const [authorityErrors, setAuthorityErrors] = useState<Record<string, string>>({});
   const [authorityBusy, setAuthorityBusy] = useState("");
   const [pendingApprovalId, setPendingApprovalId] = useState("");
-  const [approvalBootstrap, setApprovalBootstrap] = useState("");
+  const [pendingRequester, setPendingRequester] = useState("");
+  const [approvalError, setApprovalError] = useState("");
   const [approvalNote, setApprovalNote] = useState("");
   const recorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
@@ -58,23 +72,55 @@ export function App() {
   const previewUrls = useRef<string[]>([]);
   const sending = useRef(false);
 
-  function saveToken(value: string) {
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const tokenExpired = token.length > 0 && tokenExpiresAt !== null && tokenExpiresAt <= now;
+  const loadedLabel = loadedPrincipal ?? "an unknown principal (pasted token; the API validates it)";
+
+  function saveToken(value: string, knownPrincipal?: string) {
     if (value !== token) {
       // A conversation belongs to one principal. Switching tokens starts a
       // fresh conversation instead of hitting "conversation not found".
-      rememberConversation("");
+      // Authority cards are kept but dimmed as stale (see isCardStale).
+      setConversationId("");
       setTurns([]);
       setHistoryError("");
       setAnswer("");
       setTranscript("");
+      setProviderInfo("");
     }
+    const claims = decodeTokenClaims(value);
+    setLoadedPrincipal(value ? (knownPrincipal ?? claims.subject) : null);
+    setTokenExpiresAt(
+      value ? (claims.expiresAt ?? (knownPrincipal ? Date.now() + 60 * 60 * 1000 : null)) : null,
+    );
     setToken(value);
-    sessionStorage.setItem("apex-token", value);
   }
 
-  async function getDevToken() {
+  function forgetToken() {
+    saveToken("");
+    setAuthorityCards({});
+    setAuthorityErrors({});
+    setPendingApprovalId("");
+    setPendingRequester("");
+    setApprovalNote("");
+    setApprovalError("");
+    setTokenStatus("Token forgotten and results cleared. Nothing was stored to clear elsewhere.");
+  }
+
+  function forgetBootstrap() {
+    setBootstrap("");
+    setBootstrapHeld(false);
+  }
+
+  async function getDevToken(event: FormEvent) {
+    event.preventDefault();
+    const selected = principal;
     setTokenStatus("");
-    setError("");
+    setTokenError("");
     try {
       const response = await fetch(`${apiBase}/v1/dev/tokens`, {
         method: "POST",
@@ -82,7 +128,7 @@ export function App() {
           "Content-Type": "application/json",
           "X-Apex-Dev-Bootstrap": bootstrap,
         },
-        body: JSON.stringify(devTokenBody(principal)),
+        body: JSON.stringify(devTokenBody(selected)),
       });
       if (!response.ok) {
         throw new Error(await readError(response));
@@ -92,26 +138,22 @@ export function App() {
       if (!minted) {
         throw new Error("The API did not return a token.");
       }
-      saveToken(minted);
-      setBootstrap("");
+      saveToken(minted, selected);
+      setBootstrapHeld(true);
+      // The bootstrap value stays in memory for this tab session so the
+      // approval step can mint dev-approver without re-entry. It is never
+      // written to storage; "Forget bootstrap" clears it.
+      const expiresAt = decodeTokenClaims(minted).expiresAt ?? Date.now() + 60 * 60 * 1000;
       setTokenStatus(
-        `Local dev token for ${principal} loaded. It expires in 1 hour; get a fresh one here when it does.`,
+        `Local dev token for ${selected} loaded — it ${formatTokenExpiry(expiresAt, Date.now())}. ` +
+          "The bootstrap value is held in memory only; forget it below when you are done.",
       );
     } catch (caught) {
-      setError(
+      setTokenError(
         caught instanceof Error
           ? caught.message
           : "Could not mint a local dev token. Is the API running on loopback?",
       );
-    }
-  }
-
-  function rememberConversation(value: string) {
-    setConversationId(value);
-    if (value) {
-      sessionStorage.setItem("apex-conversation", value);
-    } else {
-      sessionStorage.removeItem("apex-conversation");
     }
   }
 
@@ -134,10 +176,10 @@ export function App() {
   }
 
   function startNewConversation() {
-    rememberConversation("");
+    setConversationId("");
     setTurns([]);
     setHistoryError("");
-    setError("");
+    setChatError("");
     setAnswer("");
     setTranscript("");
   }
@@ -158,8 +200,9 @@ export function App() {
     void loadHistory(conversationId).catch((caught: unknown) => {
       setHistoryError(caught instanceof Error ? caught.message : "The conversation could not be read.");
     });
+    // loadHistory reads the current token; re-run when either changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationId, token]);
-
 
   async function postAuthority(path: string, bearer: string, body: Record<string, unknown>) {
     return fetch(`${apiBase}${path}`, {
@@ -170,8 +213,12 @@ export function App() {
   }
 
   async function runAuthorityCheck(check: AuthorityCheck) {
+    const ranAsPrincipal = loadedPrincipal ?? "";
     setAuthorityBusy(check.id);
-    setError("");
+    setAuthorityErrors((errors) => ({ ...errors, [check.id]: "" }));
+    if (check.id === "approval") {
+      setApprovalError("");
+    }
     try {
       if (check.id === "delegation") {
         const response = await postAuthority("/v1/delegations", token, delegationBody());
@@ -186,6 +233,8 @@ export function App() {
               response.status,
               body.error ?? "delegation_forbidden",
               body.message ?? "Delegation was refused.",
+              ranAsPrincipal,
+              "Attempted to delegate authority.approve to dev-restricted.",
             ),
           }));
           return;
@@ -197,11 +246,12 @@ export function App() {
         throw new Error(await readError(response));
       }
       const task = (await response.json()) as TaskResponse;
-      const card = summarizeTask(task);
+      const card = summarizeTask(task, ranAsPrincipal);
       if (check.id === "approval" && task.status === "awaiting_approval") {
         const approval = task.approvals?.find((item) => item.status === "pending");
         if (approval) {
           setPendingApprovalId(approval.id);
+          setPendingRequester(ranAsPrincipal);
           const self = await postAuthority(`/v1/approvals/${approval.id}/decision`, token, {
             decision: "approved",
             reason: "Approving my own export from the authority panel.",
@@ -213,30 +263,38 @@ export function App() {
           setApprovalNote(
             self.ok
               ? "Self-approval unexpectedly succeeded."
-              : `Self-approval refused (HTTP ${self.status} ${selfBody.error ?? ""}): ${selfBody.message ?? "the requester cannot approve their own operation."} Enter the bootstrap value below to approve as dev-approver.`,
+              : `Self-approval refused (HTTP ${self.status} ${selfBody.error ?? ""}): ${selfBody.message ?? "the requesting principal cannot approve its own operation."} Approval requires a different principal holding authority.approve — approve as dev-approver below.`,
           );
         }
       }
       setAuthorityCards((cards) => ({ ...cards, [check.id]: card }));
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The authority check failed.");
+      setAuthorityErrors((errors) => ({
+        ...errors,
+        [check.id]: caught instanceof Error ? caught.message : "The authority check failed.",
+      }));
     } finally {
       setAuthorityBusy("");
     }
   }
 
-  async function approveAsApprover() {
+  async function approveAsApprover(event: FormEvent) {
+    event.preventDefault();
     if (!pendingApprovalId) {
       return;
     }
+    if (!bootstrap) {
+      setApprovalError("Enter the bootstrap value from your .env to mint a dev-approver token.");
+      return;
+    }
     setAuthorityBusy("approval-decision");
-    setError("");
+    setApprovalError("");
     try {
       const mint = await fetch(`${apiBase}/v1/dev/tokens`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Apex-Dev-Bootstrap": approvalBootstrap,
+          "X-Apex-Dev-Bootstrap": bootstrap,
         },
         body: JSON.stringify(devTokenBody("dev-approver")),
       });
@@ -246,7 +304,10 @@ export function App() {
       const approverToken = tokenFromResponse(
         (await mint.json()) as { access_token?: string },
       );
-      setApprovalBootstrap("");
+      if (!approverToken) {
+        throw new Error("The API did not return a dev-approver token.");
+      }
+      setBootstrapHeld(true);
       const decision = await postAuthority(
         `/v1/approvals/${pendingApprovalId}/decision`,
         approverToken,
@@ -259,11 +320,21 @@ export function App() {
         throw new Error(await readError(decision));
       }
       const task = (await decision.json()) as TaskResponse;
-      setAuthorityCards((cards) => ({ ...cards, approval: summarizeTask(task) }));
-      setApprovalNote("Approved by dev-approver, a different principal. The task completed.");
+      const card = summarizeTask(task, pendingRequester);
+      setAuthorityCards((cards) => ({
+        ...cards,
+        approval: {
+          ...card,
+          ranAs: `Ran as ${pendingRequester || "an unknown principal"} · approved as dev-approver (a different principal)`,
+        },
+      }));
+      setApprovalNote(
+        "Approved by dev-approver, a different principal from the requester, through the " +
+          "different-principal approval mechanism. The task completed.",
+      );
       setPendingApprovalId("");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Approval failed.");
+      setApprovalError(caught instanceof Error ? caught.message : "Approval failed.");
     } finally {
       setAuthorityBusy("");
     }
@@ -279,26 +350,32 @@ export function App() {
       setRecordState("stopped");
       return;
     }
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const media = new MediaRecorder(stream);
-    chunks.current = [];
-    media.ondataavailable = (event) => {
-      if (event.data.size > 0) {
-        chunks.current.push(event.data);
-      }
-    };
-    media.onstop = () => {
-      stream.getTracks().forEach((track) => track.stop());
-      const blob = new Blob(chunks.current, { type: media.mimeType || "audio/webm" });
-      void recordingToWav(blob).then(
-        (file) => setAudio(file),
-        (caught: unknown) =>
-          setError(caught instanceof Error ? caught.message : "The recording could not be converted."),
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const media = new MediaRecorder(stream);
+      chunks.current = [];
+      media.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          chunks.current.push(event.data);
+        }
+      };
+      media.onstop = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const blob = new Blob(chunks.current, { type: media.mimeType || "audio/webm" });
+        void recordingToWav(blob).then(
+          (file) => setAudio(file),
+          (caught: unknown) =>
+            setChatError(caught instanceof Error ? caught.message : "The recording could not be converted."),
+        );
+      };
+      media.start();
+      recorder.current = media;
+      setRecordState("recording");
+    } catch (caught) {
+      setChatError(
+        caught instanceof Error ? caught.message : "Microphone access was not granted.",
       );
-    };
-    media.start();
-    recorder.current = media;
-    setRecordState("recording");
+    }
   }
 
   async function submit(event: FormEvent) {
@@ -307,7 +384,7 @@ export function App() {
       return;
     }
     setBusy(true);
-    setError("");
+    setChatError("");
     setAudioUrl("");
     try {
       const parts: InputPart[] = [];
@@ -339,18 +416,18 @@ export function App() {
         ),
       });
       if (!response.ok) {
-        rememberConversation(keepConversation(conversationId, true));
+        setConversationId(keepConversation(conversationId, true));
         throw new Error(await readError(response));
       }
       const body = (await response.json()) as Parameters<typeof responseText>[0];
       const parsed = responseText(body);
-      rememberConversation(body.conversation_id);
+      setConversationId(body.conversation_id);
       await loadHistory(body.conversation_id);
       setTranscript(parsed.transcript);
       setAnswer(parsed.answer);
       setProviderInfo(
         body.provider
-          ? `Provider: ${body.provider}${body.model ? ` · Model: ${body.model}` : ""}. Model output is advisory; grants, approval, and verification are enforced by the API, not the model.`
+          ? `Provider: ${body.provider}${body.model ? ` · Model: ${body.model}` : ""}. Model output is advisory; grants, different-principal approval, and verification are enforced by the API, not the model.`
           : "",
       );
       setSpeechError(parsed.speechError);
@@ -367,7 +444,7 @@ export function App() {
         }
       }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The request failed.");
+      setChatError(caught instanceof Error ? caught.message : "The request failed.");
     } finally {
       sending.current = false;
       setBusy(false);
@@ -394,6 +471,7 @@ export function App() {
 
   const recording =
     typeof MediaRecorder === "undefined" ? "Recording is not available in this browser." : recordState;
+  const duplicateAnswer = isDuplicateAnswer(turns, answer);
 
   return (
     <main>
@@ -401,74 +479,142 @@ export function App() {
       <p>
         Models propose, authority decides. Text, images, and audio use the same Apex API, where
         grants, approval by a different principal, and deterministic verification are enforced
-        outside the model. The default provider is a deterministic mock.
+        outside the model. The default provider is a deterministic mock that echoes your input —
+        the authority checks below, not the chat, are where decisions are visible.
       </p>
       <section aria-label="Local dev token">
         <h2>1. Get your local dev token</h2>
         <p>
           There is no account and no provided token: your own local API mints one. Enter the{" "}
           <code>APEX_DEV_TOKEN_BOOTSTRAP</code> value from your <code>.env</code>, pick a seeded
-          principal, and load a token. It stays on loopback, is never stored here, and expires in
-          1 hour. Prefer the terminal? The quickstart in <code>docs/development.md</code> shows
-          the equivalent curl, or run <code>uv run python scripts/apex_demo.py</code>.
+          principal, and load a token (pressing Enter submits). The bootstrap value and the token
+          are held in memory only for this tab session — never written to browser storage — so
+          reloading the page clears them, and you can forget either below. Tokens expire 1 hour
+          after minting. Prefer the terminal? The quickstart in <code>docs/development.md</code>{" "}
+          shows the equivalent curl, or run <code>uv run python scripts/apex_demo.py</code>.
         </p>
-        <label>
-          Bootstrap value from your .env
-          <input
-            type="password"
-            autoComplete="off"
-            value={bootstrap}
-            onChange={(event) => setBootstrap(event.target.value)}
-          />
-        </label>
-        <label>
-          Principal
-          <select value={principal} onChange={(event) => setPrincipal(event.target.value)}>
-            {DEV_PRINCIPALS.map((item) => (
-              <option key={item.subject} value={item.subject}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="row">
-          <button type="button" disabled={bootstrap.length === 0} onClick={() => void getDevToken()}>
-            Get local dev token
-          </button>
-          {tokenStatus ? <span>{tokenStatus}</span> : null}
-        </div>
+        <form onSubmit={(event) => void getDevToken(event)}>
+          <label>
+            Bootstrap value from your .env (memory only, never stored)
+            <input
+              type="password"
+              autoComplete="off"
+              value={bootstrap}
+              onChange={(event) => setBootstrap(event.target.value)}
+            />
+          </label>
+          <label>
+            Principal
+            <select value={principal} onChange={(event) => setPrincipal(event.target.value)}>
+              {DEV_PRINCIPALS.map((item) => (
+                <option key={item.subject} value={item.subject}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="row">
+            <button type="submit" disabled={bootstrap.length === 0}>
+              Get local dev token
+            </button>
+            <button type="button" disabled={bootstrap.length === 0} onClick={forgetBootstrap}>
+              Forget bootstrap
+            </button>
+            <button type="button" disabled={token.length === 0} onClick={forgetToken}>
+              Forget token and clear results
+            </button>
+          </div>
+        </form>
+        {bootstrapHeld && bootstrap ? (
+          <p aria-live="polite">
+            Bootstrap value held in memory for this tab session so the approval step can reuse it.
+            Use “Forget bootstrap” to clear it now.
+          </p>
+        ) : null}
+        <p aria-live="polite">
+          {token
+            ? `Loaded token: principal ${loadedLabel} · ${formatTokenExpiry(tokenExpiresAt, now)}.`
+            : "No token loaded yet."}
+        </p>
+        {token && loadedPrincipal && principal !== loadedPrincipal ? (
+          <p aria-live="polite">
+            {principal} is selected but not loaded yet — checks still run as {loadedPrincipal}{" "}
+            until you get a token for {principal}.
+          </p>
+        ) : null}
+        {tokenStatus ? <p aria-live="polite">{tokenStatus}</p> : null}
+        {tokenError ? (
+          <p className="error" role="alert">
+            {tokenError}
+          </p>
+        ) : null}
         <p>
           Then run the authority checks below: <code>dev-user</code> for allowed, approval, and
           delegation; switch to <code>dev-restricted</code> or <code>dev-denied</code> for the
-          denial check. Switching principals starts a fresh conversation automatically.
+          denial check. Switching principals starts a fresh conversation automatically, and
+          earlier result cards are dimmed as stale with the principal they ran as.
         </p>
       </section>
       <section aria-label="Authority checks">
         <h2>2. See authority decide</h2>
         <p>
           These guided checks run real tasks through the API with the token loaded above. Grants,
-          approval, delegation, and verification are decided by the API — not the model, and not
-          this page. The chat below is only the interaction surface; this panel is where authority
-          is visible.
+          different-principal approval, delegation, and verification are decided by the API — not
+          the model, and not this page. The chat below is only the interaction surface; this panel
+          is where authority is visible.
+        </p>
+        <p aria-live="polite">
+          {token
+            ? `Checks will run as ${loadedLabel} · token ${formatTokenExpiry(tokenExpiresAt, now)}.`
+            : "Load a local dev token above to run the checks."}
         </p>
         {AUTHORITY_CHECKS.map((check) => {
           const card = authorityCards[check.id];
+          const stale = card
+            ? isCardStale(card, loadedPrincipal, token.length > 0) || tokenExpired
+            : false;
+          const delegationBlocked =
+            check.id === "delegation" && loadedPrincipal === "dev-restricted";
           return (
             <article key={check.id} className="authority-card">
               <h3>{check.title}</h3>
               <p>{check.guidance}</p>
               <button
                 type="button"
-                disabled={token.length === 0 || authorityBusy.length > 0}
+                disabled={token.length === 0 || authorityBusy.length > 0 || delegationBlocked}
                 onClick={() => void runAuthorityCheck(check)}
               >
                 {authorityBusy === check.id ? "Running…" : `Run: ${check.title}`}
               </button>
+              {delegationBlocked ? (
+                <p role="alert">
+                  You are loaded as dev-restricted, the principal this check delegates to. A
+                  refusal then would only prove self-delegation is banned, not that the
+                  control-plane permission is non-delegable. Load a dev-user token above first.
+                </p>
+              ) : null}
+              {authorityErrors[check.id] ? (
+                <p className="error" role="alert">
+                  {authorityErrors[check.id]}
+                </p>
+              ) : null}
               {card ? (
-                <div>
+                <div className={stale ? "stale" : undefined} aria-live="polite">
                   <p>
                     <strong>{card.decision}</strong>
                   </p>
+                  <p>{card.ranAs}</p>
+                  {stale ? (
+                    <p className="stale-note">
+                      Stale result — this ran as {card.ranAsPrincipal || "an unknown principal"}
+                      {token
+                        ? tokenExpired
+                          ? ", and the loaded token has expired"
+                          : `; the loaded token is now ${loadedLabel}`
+                        : "; no token is currently loaded"}
+                      . Re-run the check for a current result.
+                    </p>
+                  ) : null}
                   <p>{card.status}</p>
                   <p>{card.execution}</p>
                   <p>{card.verification}</p>
@@ -478,40 +624,64 @@ export function App() {
                   </details>
                 </div>
               ) : null}
-              {check.id === "approval" && approvalNote ? <p>{approvalNote}</p> : null}
+              {check.id === "approval" && approvalNote ? (
+                <p aria-live="polite">{approvalNote}</p>
+              ) : null}
+              {check.id === "approval" && approvalError ? (
+                <p className="error" role="alert">
+                  {approvalError}
+                </p>
+              ) : null}
               {check.id === "approval" && pendingApprovalId ? (
-                <div className="row">
-                  <label>
-                    Bootstrap value from your .env (to mint dev-approver)
-                    <input
-                      type="password"
-                      autoComplete="off"
-                      value={approvalBootstrap}
-                      onChange={(event) => setApprovalBootstrap(event.target.value)}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    disabled={approvalBootstrap.length === 0 || authorityBusy.length > 0}
-                    onClick={() => void approveAsApprover()}
-                  >
-                    Approve as dev-approver
-                  </button>
-                </div>
+                <form onSubmit={(event) => void approveAsApprover(event)}>
+                  {bootstrapHeld && bootstrap ? (
+                    <p>
+                      Approving mints a dev-approver token with the bootstrap value held in
+                      memory above. Forget it to enter a different one instead.
+                    </p>
+                  ) : (
+                    <label>
+                      Bootstrap value from your .env (to mint dev-approver; memory only, Enter
+                      submits)
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={bootstrap}
+                        onChange={(event) => setBootstrap(event.target.value)}
+                      />
+                    </label>
+                  )}
+                  <div className="row">
+                    <button
+                      type="submit"
+                      disabled={bootstrap.length === 0 || authorityBusy.length > 0}
+                    >
+                      Approve as dev-approver
+                    </button>
+                    {bootstrapHeld && bootstrap ? (
+                      <button type="button" onClick={forgetBootstrap}>
+                        Forget bootstrap
+                      </button>
+                    ) : null}
+                  </div>
+                </form>
               ) : null}
             </article>
           );
         })}
-        {token.length === 0 ? <p>Load a local dev token above to run the checks.</p> : null}
       </section>
       <form onSubmit={(event) => void submit(event)}>
         <h2>3. Send a message (interaction surface)</h2>
         <p>
-          Chat replies come from the provider (deterministic mock by default) and do not by
-          themselves show grant decisions — use the authority checks above for that.
+          Before you send: this chat is only the interaction surface. With the default provider,
+          replies are a <strong>deterministic mock echo</strong> — your message echoed back,
+          labeled “[mock echo — N earlier turns in history]” (the mock’s raw <code>turns:N</code>{" "}
+          prefix, where N is how many earlier turns it received, shown in plain words). That is
+          not a real model answer and shows no grant decision. If you configured another
+          provider, its reply is still advisory — use the authority checks above for decisions.
         </p>
         <label>
-          Bearer token (loaded above, or paste one minted by the quickstart curl)
+          Bearer token (loaded above, or paste one minted by the quickstart curl; memory only)
           <input
             type="password"
             autoComplete="off"
@@ -522,7 +692,11 @@ export function App() {
         </label>
         {token.length === 0 ? (
           <p>Send stays disabled until a token is loaded. That is default-deny, not a broken page.</p>
-        ) : null}
+        ) : (
+          <p aria-live="polite">
+            Sending as {loadedLabel} · token {formatTokenExpiry(tokenExpiresAt, now)}.
+          </p>
+        )}
         <label>
           Message
           <textarea value={text} onChange={(event) => setText(event.target.value)} rows={4} />
@@ -574,18 +748,29 @@ export function App() {
             {busy ? "Sending" : "Send"}
           </button>
         </div>
+        {chatError ? (
+          <p className="error" role="alert">
+            {chatError}
+          </p>
+        ) : null}
       </form>
-      {historyError ? <p className="error">{historyError}</p> : null}
-      {turns.length > 0 ? (
-        <ol>
-          {turns.map((turn, index) => (
-            <li key={`${turn.role}-${index}`}>
-              {turn.role === "user" ? "You" : "Apex"}: {turn.text}
-            </li>
-          ))}
-        </ol>
+      {historyError ? (
+        <p className="error" role="alert">
+          {historyError}
+        </p>
       ) : null}
-      {error ? <p className="error">{error}</p> : null}
+      {turns.length > 0 ? (
+        <section aria-label="Conversation">
+          <h2>Conversation</h2>
+          <ol>
+            {turns.map((turn, index) => (
+              <li key={`${turn.role}-${index}`}>
+                {turn.role === "user" ? "You" : "Apex reply"}: {turn.text}
+              </li>
+            ))}
+          </ol>
+        </section>
+      ) : null}
       {transcript ? (
         <section>
           <h2>Transcript</h2>
@@ -596,8 +781,14 @@ export function App() {
         <section>
           <h2>Response</h2>
           {providerInfo ? <p>{providerInfo}</p> : null}
-          <pre>{answer}</pre>
-          {speechError ? <p>Speech was not generated: {speechError}</p> : null}
+          {duplicateAnswer ? (
+            <p aria-live="polite">The latest reply is shown in the conversation above.</p>
+          ) : (
+            <pre>{answer}</pre>
+          )}
+          {speechError ? (
+            <p role="alert">Speech was not generated: {speechError}</p>
+          ) : null}
           {audioUrl ? <audio controls src={audioUrl} /> : null}
         </section>
       ) : null}

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hmac
+import threading
+import time
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Request
@@ -24,12 +26,52 @@ from apex.capabilities.registry import CapabilityRegistry
 from apex.clock import Clock
 from apex.errors import DomainError
 from apex.identity.tokens import AuthFailure, issue_dev_token
+from apex.logging_config import get_logger
 from apex.mcp.fixture import discover_fixture_tools
 from apex.mcp.registration import McpRegistrationService
 from apex.persistence.models import McpToolRecord, Principal
 from apex.persistence.repository import get_grant, get_principal_by_key
 
 router = APIRouter(prefix="/v1", tags=["administration"])
+
+logger = get_logger("api.admin")
+
+# The mint exists only for the five seeded development principals. A principal
+# created any other way must never receive a development token.
+DEV_TOKEN_SUBJECTS = frozenset(
+    {"dev-user", "dev-restricted", "dev-approver", "dev-registrar", "dev-denied"}
+)
+_MINT_LIMIT = 30
+_MINT_WINDOW_SECONDS = 60.0
+
+
+def _mint_throttled(request: Request, subject: str) -> bool:
+    """In-process mint throttle keyed by peer and subject. Records this attempt."""
+    state = request.app.state
+    lock = getattr(state, "dev_token_mint_lock", None)
+    if lock is None:
+        lock = threading.Lock()
+        state.dev_token_mint_lock = lock
+        state.dev_token_mint_attempts = {}
+    peer = request.client.host if request.client is not None else ""
+    key = (peer, subject)
+    now = time.monotonic()
+    with lock:
+        attempts: dict[tuple[str, str], list[float]] = state.dev_token_mint_attempts
+        if len(attempts) > 1024:
+            for stale in [
+                item
+                for item, stamps in attempts.items()
+                if not stamps or now - stamps[-1] >= _MINT_WINDOW_SECONDS
+            ]:
+                del attempts[stale]
+        recent = [stamp for stamp in attempts.get(key, []) if now - stamp < _MINT_WINDOW_SECONDS]
+        if len(recent) >= _MINT_LIMIT:
+            attempts[key] = recent
+            return True
+        recent.append(now)
+        attempts[key] = recent
+        return False
 
 
 class ModelConfig(BaseModel):
@@ -103,16 +145,27 @@ def issue_token(
         or proxy_indicated(request)
     ):
         raise ApiError(404, "not_found", "Not found.")
+    if _mint_throttled(request, body.subject):
+        logger.warning(
+            "dev token mint throttled subject=%s",
+            body.subject if body.subject in DEV_TOKEN_SUBJECTS else "unknown",
+        )
+        raise ApiError(429, "rate_limited", "Too many development token requests.")
     supplied = request.headers.get("x-apex-dev-bootstrap", "")
     expected = settings.dev_token_bootstrap
     if not expected or not hmac.compare_digest(supplied.encode(), expected.encode()):
         raise ApiError(404, "not_found", "Not found.")
-    if get_principal_by_key(session, body.subject) is None:
+    if (
+        body.subject not in DEV_TOKEN_SUBJECTS
+        or get_principal_by_key(session, body.subject) is None
+    ):
         raise ApiError(401, "unknown_principal", "The development subject is not recognized.")
     try:
         token = issue_dev_token(settings, body.subject)
     except AuthFailure as exc:
         raise ApiError(401, exc.code, exc.message) from exc
+    # Audit the subject only: never the bootstrap value or the minted token.
+    logger.info("dev token minted subject=%s", body.subject)
     return {"token_type": "Bearer", "access_token": token}
 
 

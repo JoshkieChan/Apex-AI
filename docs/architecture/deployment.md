@@ -11,7 +11,7 @@ Apex runs as one image and two long-lived processes. They share PostgreSQL, the 
 | `api` | Uvicorn. Accepts requests. Does not resume goals by itself when defer is on. |
 | `worker` | `apex-worker`. Polls independently of API requests. |
 
-`infrastructure/docker/compose.yaml` is the development database only. Host port 5432, volume `apex_pg_data`. It does not start the API or the worker.
+`infrastructure/docker/compose.yaml` is the development database only. It publishes PostgreSQL on loopback only (`127.0.0.1:5432`), volume `apex_pg_data`, with a local-only password — do not widen the binding. It does not start the API or the worker.
 
 `infrastructure/docker/compose.deploy.yml` is the local production-mode scaffold. Volume `apex_deploy_pg_data`. It does not publish PostgreSQL or the worker, and it binds the API to `127.0.0.1:8000`. It does not attach the development volume. It is not an internet-reachable deployment. Exposing the API beyond loopback requires TLS and a reverse proxy that this file does not provide. Authentication stays fail-closed until identity is configured outside Compose.
 
