@@ -12,6 +12,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / "infrastructure" / "docker" / "compose.deploy.yml"
 ACCEPTANCE = ROOT / "infrastructure" / "docker" / "compose.acceptance.yml"
+DEV = ROOT / "infrastructure" / "docker" / "compose.yaml"
+DISPOSABLE = ROOT / "infrastructure" / "docker" / "compose.disposable.yml"
 DEPLOYMENT_DOC = ROOT / "docs" / "architecture" / "deployment.md"
 
 
@@ -34,6 +36,12 @@ def test_compose_files_do_not_embed_a_database_password() -> None:
     assert "0.0.0.0:" not in deploy
     assert "0.0.0.0:" not in acceptance
     assert "Horizontal scaling is unsupported" in DEPLOYMENT_DOC.read_text(encoding="utf-8")
+    dev = DEV.read_text(encoding="utf-8")
+    assert '"127.0.0.1:5432:5432"' in dev
+    assert '"5432:5432"' not in dev
+    disposable = DISPOSABLE.read_text(encoding="utf-8")
+    assert '"127.0.0.1:55432:5432"' in disposable
+    assert '"55432:5432"' not in disposable
 
 
 def test_rendered_deploy_compose_requires_a_password_and_binds_loopback(tmp_path: Path) -> None:

@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy.orm import Session
 from tests.conftest import ANALYZE, COMBINED, EXPORT
 
+from apex.authority import approvals as approvals_module
 from apex.authority.approvals import ApprovalService
 from apex.authority.engine import AuthorityEngine
 from apex.capabilities.builtins import build_default_registry
@@ -179,6 +180,61 @@ def test_requester_cannot_approve_and_mutation_does_not_match(session: Session) 
             now=clock.now(),
         )
     assert expired.value.code == "approval_expired"
+
+
+def test_approval_decide_cas_does_not_overwrite_concurrent_decision(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import update
+
+    from apex.persistence.models import Approval
+
+    clock = FrozenClock()
+    owner = _principal(session, "cas-owner")
+    approver = _principal(session, "cas-approver")
+    session.add(
+        PermissionGrant(
+            id=new_id(),
+            principal_id=approver.id,
+            permission_key="authority.approve",
+            effect="allow",
+            created_at=clock.now(),
+        )
+    )
+    plan, step = _plan_step(session, owner.id, clock)
+    service = ApprovalService(session, AuthorityEngine(session), ttl_hours=24)
+    approval = service.ensure_pending(
+        task_id=plan.task_id,
+        plan_id=plan.id,
+        step=step,
+        requested_by=owner.id,
+        now=clock.now(),
+    )
+    session.commit()
+    approval_id = approval.id
+    # Simulate a stale read: this copy still says pending after another
+    # transaction has already approved the row.
+    session.expunge(approval)
+    session.execute(
+        update(Approval)
+        .where(Approval.id == approval_id)
+        .values(status="approved", decided_by_principal_id=approver.id)
+    )
+    session.commit()
+    monkeypatch.setattr(approvals_module, "get_approval", lambda _session, _id: approval)
+    with pytest.raises(DomainError) as conflict:
+        service.decide(
+            approver_id=approver.id,
+            approval_id=approval_id,
+            decision="rejected",
+            reason="stale decision",
+            now=clock.now(),
+        )
+    assert conflict.value.code == "approval_already_decided"
+    session.rollback()
+    stored = session.get(Approval, approval_id)
+    assert stored is not None
+    assert stored.status == "approved"
 
 
 def _principal(session: Session, key: str) -> Principal:

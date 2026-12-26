@@ -1,6 +1,6 @@
 # Security policy
 
-Apex AI is a release candidate (`1.0.0rc3`), not a production deployment. The
+Apex AI is a release candidate (`1.0.0rc4`), not a production deployment. The
 operator checklist in [docs/release/v1.0.md](docs/release/v1.0.md) remains
 open, and the supported topology is one API process and one worker.
 
@@ -13,7 +13,18 @@ substitute for operator care:
 
 - Never expose an API running with development auth beyond loopback
   (`127.0.0.1`). Anyone who can reach it and knows your bootstrap value can
-  mint tokens for the seeded principals.
+  mint tokens for the seeded development principals — and only those
+  principals; the issuer does not mint for arbitrary subjects.
+- Use a generated bootstrap value of at least 24 characters (the demo script
+  generates one; the development guide shows the command for manual setup).
+  Empty, short, and known placeholder values such as `change-me`
+  are rejected. Treat the value like a local password: never commit or share
+  it. In the web UI it is held in memory only for the tab session (never written to storage; **Forget bootstrap** clears it);
+  if you pasted a token instead, forgot it, or reloaded the tab, re-enter
+  it for checks that mint for another principal (approver, restricted).
+- The development PostgreSQL Compose file publishes PostgreSQL on loopback
+  (`127.0.0.1:5432`) only. Do not widen that binding; the development
+  database password is a local-only value.
 - Never commit `.env`, `*.pem` key files, tokens, or provider credentials.
   They are git-ignored; keep it that way.
 - The development token issuer is not a production identity provider. A real
@@ -36,7 +47,15 @@ credentials in a report — describe them instead.
 
 - Default deny: a missing grant is a denial, permission is re-checked at
   execution time, and the requesting principal cannot approve their own
-  operation.
+  operation. Approval is a different-principal mechanism, not a four-eyes
+  guarantee: it separates principals, and only separates people if different
+  people actually hold those principals (in the local demo, one person holds
+  them all). An approval binds the exact canonical payload, bindings, and
+  operation hash of one planned step; changing any of them needs a new
+  approval, and a consumed approval cannot authorize another attempt.
+- A grant's `resource_scope` filters delegated calls and approver
+  eligibility. Direct calls by the grant holder are not filtered by that
+  scope, so do not treat a scoped direct grant as a resource boundary.
 - Model output cannot add a capability, skip approval, or mark a verification
   passed.
 - Remote side effects are not exactly-once. An uncertain non-idempotent call
@@ -44,4 +63,7 @@ credentials in a report — describe them instead.
 - Memory purge does not erase backups or WAL. Deleting request media does not
   erase a provider's copy.
 - Live OpenAI, Anthropic, Vault, and OIDC were not called in this candidate's
-  tested path; their adapters are covered with mocked transports.
+  tested path; their adapters are covered with mocked transports. Vault
+  support is limited to a read-only KV v2 lookup of a `value` field, with the
+  Vault token read from an environment variable — no dynamic secrets, lease
+  renewal, or rotation, and no live Vault server is provisioned here.

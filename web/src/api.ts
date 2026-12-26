@@ -54,6 +54,21 @@ export function claimSubmit(inflight: { current: boolean }): boolean {
   return true;
 }
 
+/**
+ * The deterministic mock provider prefixes its echo with `turns:N`, where N is
+ * how many earlier turns of history it received. That is fixture jargon, not
+ * an answer, so present it in plain words and label the echo as an echo.
+ */
+export function cleanMockEcho(text: string): string {
+  const match = /^turns:(\d+)\s+/.exec(text);
+  if (!match) {
+    return text;
+  }
+  const earlier = Number(match[1]);
+  const noun = earlier === 1 ? "earlier turn" : "earlier turns";
+  return `[mock echo — ${earlier} ${noun} in history] ${text.slice(match[0].length)}`;
+}
+
 export function responseText(response: InteractionResponse): {
   transcript: string;
   answer: string;
@@ -61,7 +76,12 @@ export function responseText(response: InteractionResponse): {
   speechError: string;
 } {
   const transcript = response.parts.find((part) => part.kind === "transcript")?.text ?? "";
-  const answer = response.parts.find((part) => part.kind === "text")?.text ?? "";
+  const rawAnswer = response.parts.find((part) => part.kind === "text")?.text ?? "";
+  // Only the mock emits the turns:N prefix; never relabel a real provider.
+  const answer =
+    response.provider === undefined || response.provider === "mock"
+      ? cleanMockEcho(rawAnswer)
+      : rawAnswer;
   const audioId = response.parts.find((part) => part.kind === "audio")?.media_id ?? "";
   return {
     transcript,
@@ -89,10 +109,19 @@ export function turnsFromConversation(interactions: StoredInteraction[]): Conver
     }
     const answer = interaction.parts?.find((part) => part.kind === "text")?.text;
     if (answer) {
-      turns.push({ role: "assistant", text: answer });
+      turns.push({ role: "assistant", text: cleanMockEcho(answer) });
     }
   }
   return turns;
+}
+
+/** True when the standalone response would just repeat the last assistant turn. */
+export function isDuplicateAnswer(turns: ConversationTurn[], answer: string): boolean {
+  if (!answer) {
+    return false;
+  }
+  const lastAssistant = [...turns].reverse().find((turn) => turn.role === "assistant");
+  return lastAssistant?.text === answer;
 }
 
 export function keepConversation(current: string, failed: boolean): string {
@@ -112,6 +141,58 @@ export function devTokenBody(subject: string): Record<string, unknown> {
 
 export function tokenFromResponse(payload: { access_token?: string }): string {
   return payload.access_token ?? "";
+}
+
+export interface TokenClaims {
+  subject: string | null;
+  /** Epoch milliseconds, from the JWT `exp` claim. */
+  expiresAt: number | null;
+}
+
+/**
+ * Read `sub`/`exp` from a JWT payload for display only (loaded-principal and
+ * expiry indicators). This does not verify the signature — the API validates
+ * the token on every request, so a forged claim gains nothing here.
+ */
+export function decodeTokenClaims(token: string): TokenClaims {
+  const empty: TokenClaims = { subject: null, expiresAt: null };
+  const segments = token.trim().split(".");
+  if (segments.length !== 3 || !segments[1]) {
+    return empty;
+  }
+  try {
+    const base64 = segments[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const bytes = Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
+    const payload = JSON.parse(new TextDecoder().decode(bytes)) as {
+      sub?: unknown;
+      exp?: unknown;
+    };
+    return {
+      subject: typeof payload.sub === "string" && payload.sub ? payload.sub : null,
+      expiresAt:
+        typeof payload.exp === "number" && Number.isFinite(payload.exp)
+          ? payload.exp * 1000
+          : null,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export function formatTokenExpiry(expiresAt: number | null, now: number): string {
+  if (expiresAt === null) {
+    return "expiry unknown — local dev tokens last 1 hour from minting";
+  }
+  const clock = new Date(expiresAt).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  if (expiresAt <= now) {
+    return `expired at ${clock} — get a fresh token above`;
+  }
+  const minutes = Math.max(1, Math.round((expiresAt - now) / 60_000));
+  return `expires at ${clock} (in about ${minutes} ${minutes === 1 ? "minute" : "minutes"})`;
 }
 
 export function errorGuidance(status: number, message: string): string {
@@ -163,14 +244,15 @@ export const AUTHORITY_CHECKS: AuthorityCheck[] = [
     id: "approval",
     title: "Approval by a different principal",
     guidance:
-      "Run as dev-user. Export needs approval; self-approval is refused, then dev-approver can complete it.",
+      "Run as dev-user. Export needs approval, and the mechanism is different-principal approval: the requesting principal cannot approve its own operation, so self-approval is refused and dev-approver (which holds the authority.approve grant) can complete it. That proves the principals differ; in local dev one person may hold both tokens, so it is not by itself proof of two distinct humans.",
     request:
       "Count the words in 'alpha beta' and export the analysis to the archive labeled team-archive",
   },
   {
     id: "delegation",
     title: "Delegation cannot widen authority",
-    guidance: "Attempts to delegate the control-plane approval permission. Authority must refuse.",
+    guidance:
+      "Run as dev-user. This attempts to delegate the control-plane authority.approve permission to dev-restricted — a different principal, so a refusal cannot be explained by the ban on delegating to yourself. Authority must refuse because control-plane permissions are non-delegable.",
   },
 ];
 
@@ -209,6 +291,26 @@ export interface AuthorityCard {
   execution: string;
   verification: string;
   detail: string;
+  /** Display stamp, e.g. "Ran as dev-user". */
+  ranAs: string;
+  /** Subject the check ran as, for staleness comparison; "" when unknown. */
+  ranAsPrincipal: string;
+}
+
+/**
+ * A card is stale once the loaded token no longer belongs to the principal
+ * that produced it (or no token is loaded). Stale cards stay visible as
+ * evidence of that earlier run, but must not read as current results.
+ */
+export function isCardStale(
+  card: AuthorityCard,
+  loadedPrincipal: string | null,
+  hasToken: boolean,
+): boolean {
+  if (!hasToken) {
+    return true;
+  }
+  return card.ranAsPrincipal !== (loadedPrincipal ?? "");
 }
 
 export function authorityTaskBody(check: AuthorityCheck): Record<string, unknown> {
@@ -217,25 +319,57 @@ export function authorityTaskBody(check: AuthorityCheck): Record<string, unknown
 
 export function delegationBody(now: Date = new Date()): Record<string, unknown> {
   return {
-    delegate_subject: "dev-user",
+    // A different principal from the guided runner (dev-user): delegating to
+    // yourself is refused earlier, which would prove nothing about the
+    // control-plane permission being non-delegable.
+    delegate_subject: "dev-restricted",
     permission_key: "authority.approve",
     resource_scope: "*",
     expires_at: new Date(now.getTime() + 2 * 60 * 60 * 1000).toISOString(),
   };
 }
 
-export function summarizeTask(task: TaskResponse): AuthorityCard {
+/**
+ * "Verified" only when every verification passed and every individual check
+ * inside them passed. One passing verification next to a failing one, or a
+ * "passed" status containing a failed check, is not verified. No checks at
+ * all is no evidence, so that is not verified either.
+ */
+export function allVerificationChecksPassed(verifications: TaskVerification[]): boolean {
+  if (verifications.length === 0) {
+    return false;
+  }
+  let checkCount = 0;
+  for (const verification of verifications) {
+    if (verification.status !== "passed") {
+      return false;
+    }
+    for (const check of verification.checks) {
+      checkCount += 1;
+      if (!check.passed) {
+        return false;
+      }
+    }
+  }
+  return checkCount > 0;
+}
+
+export function summarizeTask(task: TaskResponse, ranAsPrincipal = ""): AuthorityCard {
   const executions = task.executions ?? [];
   const verifications = task.verifications ?? [];
   const approvals = task.approvals ?? [];
-  const verificationPassed = verifications.some((item) => item.status === "passed");
+  const verificationPassed = allVerificationChecksPassed(verifications);
   let decision = "Task finished";
   if (task.status === "awaiting_approval") {
     decision = "Approval required — not executed yet";
   } else if (task.outcome_kind === "denied" || task.error?.code === "permission_denied") {
     decision = "Denied by authority — nothing executed";
   } else if (task.status === "completed" && task.outcome_kind === "executed") {
-    decision = verificationPassed ? "Allowed, executed, and verified" : "Allowed and executed";
+    decision = verificationPassed
+      ? "Allowed, executed, and verified"
+      : verifications.length > 0
+        ? "Allowed and executed — verification did not fully pass"
+        : "Allowed and executed";
   } else if (task.status === "failed") {
     decision = "Failed — see detail";
   }
@@ -263,19 +397,32 @@ export function summarizeTask(task: TaskResponse): AuthorityCard {
   ].filter(Boolean);
   return {
     decision,
-    status: details[0],
+    // Surface the server's refusal reason on the card face, not only in Detail.
+    status: task.error ? `${details[0]} · ${task.error.code}: ${task.error.message}` : details[0],
     execution,
     verification,
     detail: details.join("\n"),
+    ranAs: ranAsPrincipal ? `Ran as ${ranAsPrincipal}` : "Ran as an unknown principal",
+    ranAsPrincipal,
   };
 }
 
-export function summarizeRefusal(status: number, code: string, message: string): AuthorityCard {
+export function summarizeRefusal(
+  status: number,
+  code: string,
+  message: string,
+  ranAsPrincipal = "",
+  attempt = "",
+): AuthorityCard {
   return {
     decision: "Refused by authority",
-    status: `HTTP ${status} · ${code}`,
+    status: `HTTP ${status} · ${code}: ${message}`,
     execution: "Executions: 0",
     verification: "Verification: not applicable — the request never ran",
-    detail: message,
+    // State what was attempted alongside the server's own reason, so the
+    // detail cannot be read as proving more than the server actually said.
+    detail: attempt ? `${attempt} Server response: ${message}` : message,
+    ranAs: ranAsPrincipal ? `Ran as ${ranAsPrincipal}` : "Ran as an unknown principal",
+    ranAsPrincipal,
   };
 }

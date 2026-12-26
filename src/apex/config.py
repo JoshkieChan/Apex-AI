@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import uuid
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Literal
@@ -13,6 +14,54 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from apex.persistence.dsn import assemble_database_url
 
 _explicit_database_url: ContextVar[bool] = ContextVar("apex_explicit_database_url", default=False)
+
+# Lease ownership must distinguish processes that share a database. Generate the
+# default once per process; operators may still pin APEX_INSTANCE_ID explicitly
+# (for example distinct api/worker values in Compose).
+_PROCESS_INSTANCE_ID = f"instance-{uuid.uuid4().hex[:16]}"
+
+_DEV_BOOTSTRAP_PLACEHOLDERS = frozenset(
+    {
+        "apex",
+        "bootstrap",
+        "change-me",
+        "changeme",
+        "demo",
+        "dev",
+        "development",
+        "example",
+        "local",
+        "local-bootstrap",
+        "local-bootstrap-value",
+        "password",
+        "placeholder",
+        "replace-me",
+        "secret",
+        "test",
+    }
+)
+_DEV_BOOTSTRAP_PLACEHOLDER_MARKERS = (
+    "bootstrap",
+    "changeme",
+    "change-me",
+    "choose-your-own",
+    "example",
+    "local-value",
+    "placeholder",
+    "replace-me",
+    "your-own-local",
+)
+
+
+def dev_bootstrap_is_weak(value: str) -> bool:
+    """True when a dev bootstrap is short or a known placeholder. Never logs the value."""
+    candidate = value.strip()
+    lowered = candidate.lower()
+    if len(candidate) < 24 or lowered in _DEV_BOOTSTRAP_PLACEHOLDERS:
+        return True
+    if any(marker in lowered for marker in _DEV_BOOTSTRAP_PLACEHOLDER_MARKERS):
+        return True
+    return len(set(candidate)) == 1
 
 
 class Settings(BaseSettings):
@@ -79,7 +128,7 @@ class Settings(BaseSettings):
     seed_dev_principals: bool = False
     log_level: str = "INFO"
     model_provider: Literal["mock", "openai", "anthropic"] = "mock"
-    instance_id: str = "local"
+    instance_id: str = _PROCESS_INSTANCE_ID
     lease_seconds: int = 60
     approval_ttl_hours: int = 24
     max_task_attempts: int = 3
@@ -193,6 +242,8 @@ def _read_key_file(path: str) -> str:
 
 def assert_runtime_is_allowed(settings: Settings) -> None:
     """Refuse combinations that would present development controls as production auth."""
+    if not settings.instance_id.strip():
+        raise RuntimeError("APEX_INSTANCE_ID must not be empty when it is set.")
     if settings.environment == "production" and settings.dev_auth_enabled:
         raise RuntimeError(
             "Development authentication cannot be enabled when APEX_ENVIRONMENT=production."
@@ -208,6 +259,17 @@ def assert_runtime_is_allowed(settings: Settings) -> None:
     ):
         raise RuntimeError(
             "Development token issuance cannot be enabled when APEX_ENVIRONMENT=production."
+        )
+    if settings.dev_token_issuance and dev_bootstrap_is_weak(settings.dev_token_bootstrap):
+        raise RuntimeError(
+            "Development token issuance requires APEX_DEV_TOKEN_BOOTSTRAP of at least "
+            "24 characters that is not a known placeholder."
+        )
+    if settings.dev_token_issuance and any(
+        origin.strip() == "*" for origin in settings.cors_origins.split(",")
+    ):
+        raise RuntimeError(
+            "CORS cannot allow every origin while development token issuance is enabled."
         )
     if settings.environment == "production" and (
         settings.auth_jwks_allow_http_fixture or settings.mcp_allow_local_fixture
@@ -225,6 +287,12 @@ def assert_runtime_is_allowed(settings: Settings) -> None:
         origin.strip() == "*" for origin in settings.cors_origins.split(",")
     ):
         raise RuntimeError("Production CORS cannot allow every origin.")
+    if (
+        settings.environment == "production"
+        and settings.secret_provider == "vault"  # noqa: S105
+        and not settings.vault_addr.startswith("https://")
+    ):
+        raise RuntimeError("Production Vault address (APEX_VAULT_ADDR) must use HTTPS.")
     if settings.environment == "production" and settings.require_external_secrets:
         if settings.secret_provider == "env":  # noqa: S105
             raise RuntimeError(

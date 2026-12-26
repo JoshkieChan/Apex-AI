@@ -81,6 +81,21 @@ def test_expired_approval_and_grant_do_not_execute(client: TestClient) -> None:
     assert expired.json()["error"] == "approval_expired"
     current = client.get(f"/v1/tasks/{created.json()['id']}", headers=auth())
     assert current.json()["executions"] == []
+    # Expiry is terminal and committed: neither row is stranded pending.
+    assert current.json()["status"] == "failed"
+    assert current.json()["error"]["code"] == "approval_expired"
+    with factory() as session:
+        stored = session.get(Approval, approval_id)
+        assert stored is not None
+        assert stored.status == "expired"
+        assert stored.decided_at is not None
+    again = client.post(
+        f"/v1/approvals/{approval_id}/decision",
+        headers=auth("dev-approver"),
+        json={"decision": "approved", "reason": "still too late"},
+    )
+    assert again.status_code == 409
+    assert again.json()["error"] == "approval_already_decided"
 
     with factory() as session:
         principal = get_principal_by_key(session, "dev-user")
@@ -94,3 +109,30 @@ def test_expired_approval_and_grant_do_not_execute(client: TestClient) -> None:
     assert denied.json()["status"] == "failed"
     assert denied.json()["error"]["code"] == "permission_denied"
     assert denied.json()["executions"] == []
+
+
+def test_expired_approval_terminalizes_on_advance(client: TestClient, settings: Settings) -> None:
+    created = client.post("/v1/tasks", headers=auth(), json={"request": EXPORT})
+    task_id = created.json()["id"]
+    approval_id = created.json()["approvals"][0]["id"]
+    factory = create_session_factory(client.app.state.engine)
+    with factory() as session:
+        approval = session.get(Approval, approval_id)
+        assert approval is not None
+        approval.expires_at = utcnow() - timedelta(minutes=1)
+        session.commit()
+    with factory() as session:
+        build_orchestrator(
+            session=session,
+            settings=settings,
+            registry=client.app.state.registry,
+            provider=client.app.state.provider,
+            clock=client.app.state.clock,
+        ).advance(task_id)
+    with factory() as session:
+        task = session.get(Task, task_id)
+        approval = session.get(Approval, approval_id)
+        assert task is not None and approval is not None
+        assert task.status == "failed"
+        assert task.error_code == "approval_expired"
+        assert approval.status == "expired"

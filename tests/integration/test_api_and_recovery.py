@@ -80,6 +80,30 @@ def test_idempotency_does_not_execute_twice(client: TestClient) -> None:
         session.close()
 
 
+def test_idempotency_key_reuse_with_different_request_conflicts(client: TestClient) -> None:
+    headers = auth(idempotency_key="fingerprint-key")
+    first = client.post("/v1/tasks", headers=headers, json={"request": ANALYZE})
+    assert first.status_code == 201
+    replay = client.post("/v1/tasks", headers=headers, json={"request": ANALYZE})
+    assert replay.status_code == 200
+    assert replay.json()["id"] == first.json()["id"]
+    different = client.post("/v1/tasks", headers=headers, json={"request": EXPORT})
+    assert different.status_code == 409
+    assert different.json()["error"] == "idempotency_conflict"
+    different_project = client.post(
+        "/v1/tasks",
+        headers=headers,
+        json={"request": ANALYZE, "project_key": "other-project"},
+    )
+    assert different_project.status_code == 409
+    assert different_project.json()["error"] == "idempotency_conflict"
+    session = create_session_factory(client.app.state.engine)()
+    try:
+        assert len(executions_for_task(session, first.json()["id"])) == 1
+    finally:
+        session.close()
+
+
 def test_restricted_principal_cannot_read_another_task(client: TestClient) -> None:
     created = client.post("/v1/tasks", headers=auth(), json={"request": ANALYZE})
     task_id = created.json()["id"]

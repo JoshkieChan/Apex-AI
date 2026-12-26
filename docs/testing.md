@@ -1,4 +1,4 @@
-# Tester guide: v1.0.0rc3
+# Tester guide: v1.0.0rc4
 
 Apex AI is a provider-independent intelligence and execution runtime. A request
 becomes a typed intent, a plan limited to registered capabilities, an authority
@@ -7,13 +7,35 @@ cannot add a capability, skip approval, or mark a check passed. The default is
 deny.
 
 Prerequisites: Python 3.12 and [uv](https://docs.astral.sh/uv/); Node.js
-only for the web UI, which runs in a second terminal while the API runs.
+with npm only for the web UI, which runs in a second terminal while the API
+runs in the first. Port 8000 must be free — the demo/API binds
+`127.0.0.1:8000`. Budget about 5 minutes from clone to the authority checks
+on a cold machine; dependency downloads dominate.
 
-This guide is for evaluating the `1.0.0rc3` release candidate locally. Follow
-the [development guide](development.md) first — the SQLite quickstart needs no
-Docker — then run the four scenarios below. They use only task phrasings the
-local interpreter accepts; anything outside that list completes as a
-clarification and does not execute.
+This guide is for evaluating the `1.0.0rc4` release candidate locally.
+Starting from nothing:
+
+```bash
+git clone https://github.com/JoshkieChan/Apex-AI.git
+cd Apex-AI
+uv sync
+uv run python scripts/apex_demo.py
+```
+
+Repository: https://github.com/JoshkieChan/Apex-AI · Release:
+https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc4 ·
+Development guide:
+https://github.com/JoshkieChan/Apex-AI/blob/main/docs/development.md
+
+Or follow the [development guide](development.md) for the manual setup —
+the SQLite quickstart needs no Docker — then run the four scenarios below.
+They use only task phrasings the local interpreter accepts; anything
+outside that list completes as a clarification and does not execute.
+
+On Windows, use Git Bash or WSL for the shell scenarios below, or use the
+web UI instead. Development and testing so far are Linux-based; Windows is
+not the tested path, and Windows reports — especially where you stopped —
+are welcome.
 
 ## Honest scope of this candidate
 
@@ -22,9 +44,23 @@ clarification and does not execute.
 - OpenAI and Anthropic adapters exist and are tested with mocked HTTP. Live
   provider calls are unverified in this candidate.
 - Limited in this candidate: remote MCP (explicitly registered Streamable HTTP
-  servers only), multimodal input, Vault and OIDC (mocked clients), and
+  servers only), multimodal input, Vault and OIDC (mocked clients; Vault is
+  a read-only KV v2 `value` lookup with the token read from an environment
+  variable — no dynamic secrets, lease renewal, or live Vault server), and
   backup/restore (disposable dump/restore is tested; operator backups are not
   taken by the app).
+- Approval is a different-principal mechanism, not a four-eyes guarantee:
+  locally you hold every seeded principal, so you will approve your own
+  task as a different principal. It only separates people when different
+  people hold the principals. An approval binds the exact canonical
+  payload, bindings, and operation hash of one planned step; changing any
+  of them needs a new approval.
+- A grant's `resource_scope` filters delegated calls and approver
+  eligibility; direct calls by the grant holder are not filtered by it.
+- The development token issuer mints only for the seeded principals, only
+  from loopback, and only with a generated bootstrap value of at least 24
+  characters — placeholders are rejected. The development PostgreSQL
+  Compose file publishes PostgreSQL on loopback only.
 - Not in this candidate: A2A interoperability, video, real-time duplex voice,
   Kubernetes, horizontal scaling.
 - Supported topology is one API process and one worker. This is not high
@@ -54,21 +90,34 @@ RESTRICTED=$(token dev-restricted)
 APPROVER=$(token dev-approver)
 ```
 
-Seeded grants: `dev-user` may run `text.analyze` and `records.lookup`, and
-needs approval for `records.export` and `records.update`. `dev-restricted`
-has no grants. `dev-approver` may approve and grant. Development auth is
-local-only; never expose this API beyond loopback with it enabled. Tokens
-expire in 1 hour — re-run the minting block above when auth errors start.
+Seeded grants (the complete table is in the development guide): `dev-user`
+may run `text.analyze` and `records.lookup`, and needs approval for
+`records.export` and `records.update`. `dev-restricted` has no grants.
+`dev-approver` may approve and grant. Tokens mint only for the seeded
+principals. Development auth is local-only; never expose this API beyond
+loopback with it enabled. Tokens expire in 1 hour — re-run the minting
+block above when auth errors start. The bootstrap value must be generated
+and at least 24 characters; if you set up manually, generate one with
+`uv run python -c "import secrets; print(secrets.token_urlsafe(32))"` —
+placeholder values are rejected.
 
 Prefer clicking to curling? The same `$USER` token goes into the web UI
-(second terminal: `cd web && npm install && npm run dev`), or use the UI's
-**Get local dev token** helper with the bootstrap value from your `.env`.
+(second terminal: `cd web && npm ci && npm run dev` — `npm ci` is the
+lockfile-exact install), or use the UI's **Get local dev token** helper
+with the bootstrap value from your `.env`. The UI holds that value in
+memory only for the tab session (never written to storage; **Forget
+bootstrap** clears it), so checks that mint for another principal —
+`dev-approver` for approval, `dev-restricted` or `dev-denied` for denial —
+need no re-entry while it is held. If you pasted a token instead, forgot
+the value, or reloaded the tab, re-enter it from `.env`; that re-entry is
+expected, not a failure.
 Then run the **2. See authority decide** panel — the same four scenarios as
 guided checks with plain-language result cards. Note the chat box below the
 panel is only the interaction surface: mock replies there do not show grant
 decisions, so a restricted principal can still get a chat reply while the
-authority panel correctly denies its task. The four scenarios below are the
-2-minute aha: allowed-and-verified, default deny, approval by a different
+authority panel correctly denies its task. The four scenarios below are
+the aha — about 5 minutes from a cold clone, faster once dependencies are
+cached: allowed-and-verified, default deny, approval by a different
 principal, and delegation that cannot widen authority.
 
 Reading the JSON: responses are full task views. The aha fields are
@@ -130,9 +179,12 @@ curl -s -X POST http://127.0.0.1:8000/v1/approvals/<approval-id>/decision \
   -d '{"decision":"approved","reason":"The archive label and source text were reviewed."}'
 ```
 
-Expect the task to complete with both executions passed. The approval is bound
-to the capability, operation hash, and payload; changing the operation needs a
-new approval.
+Expect the task to complete with both executions passed. The approval is
+bound to the capability, operation hash, canonical payload, and bindings of
+that one planned step; changing any of them needs a new approval, and a
+consumed approval cannot authorize another attempt. Note what this proves
+and what it does not: the mechanism enforces a different principal, not a
+different person — locally you hold both principals.
 
 ## Scenario 4: delegation cannot widen authority
 
@@ -160,9 +212,10 @@ only that scoped operation, and the delegate cannot delegate it further. See
 
 ## Reporting what you find
 
-Open a GitHub issue with the tester bug-report template. Include the exact
-commit or tag, your OS, the commands you ran, and the response body or log
-lines. Never paste tokens, keys, `.env` contents, or provider credentials into
+Open a GitHub issue with the tester bug-report template
+(https://github.com/JoshkieChan/Apex-AI/issues/new/choose). Include the
+exact commit or tag, your OS, where you stopped, the commands you ran, and
+the response body or log lines. Never paste tokens, keys, `.env` contents, or provider credentials into
 an issue. Feedback on the authority model itself — where it overlaps tools you
 already use, and what you would need to adopt it — is as valuable as bug
 reports.
