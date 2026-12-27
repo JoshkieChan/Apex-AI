@@ -6,6 +6,7 @@ import asyncio
 import os
 import ssl
 import threading
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -225,6 +226,7 @@ async def _session(
         resolver=resolver,
         verify=_verify(settings),
         dispatch=dispatch,
+        read_deadline_seconds=settings.mcp_timeout_seconds + (timeout_seconds or 0),
     )
     async with httpx2.AsyncClient(
         transport=transport,
@@ -244,7 +246,19 @@ async def _session(
                 max_sse_event_size=settings.mcp_max_bytes,
             )
         ) as client:
-            return await operation(client)
+            # Total session deadline (initialize + operation), not just
+            # per-request timeouts: a slow-drip server cannot hold the
+            # execution slot indefinitely.
+            total = settings.mcp_timeout_seconds + (timeout_seconds or 0)
+            try:
+                async with asyncio.timeout(total):
+                    return await operation(client)
+            except TimeoutError as exc:
+                raise DomainError(
+                    "endpoint_timeout",
+                    "The MCP session did not complete in time.",
+                    dispatched=True if dispatch.sent else False,
+                ) from exc
 
 
 async def _list(client: Client) -> list[dict[str, Any]]:
@@ -310,6 +324,7 @@ class _PinnedTransport(httpx2.AsyncBaseTransport):
         verify: ssl.SSLContext | bool,
         dispatch: _ToolDispatch | None = None,
         inner: httpx2.AsyncBaseTransport | None = None,
+        read_deadline_seconds: float = 30.0,
     ) -> None:
         self._host = host
         self._port = port
@@ -318,6 +333,7 @@ class _PinnedTransport(httpx2.AsyncBaseTransport):
         self._max_bytes = max_bytes
         self._resolver = resolver
         self._dispatch = dispatch or _ToolDispatch()
+        self._read_deadline = read_deadline_seconds
         self._inner = inner or httpx2.AsyncHTTPTransport(verify=verify, retries=0)
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
@@ -349,15 +365,41 @@ class _PinnedTransport(httpx2.AsyncBaseTransport):
             raise
         if tool_call:
             self._dispatch.sent = True
-        await response.aread()
-        if len(response.content) > self._max_bytes:
-            raise self._response_rejected(tool_call, "The endpoint response is too large.")
         media = response.headers.get("content-type", "")
         if media.startswith("text/html") or media.startswith("image/"):
+            await response.aclose()
             raise self._response_rejected(
                 tool_call, "The endpoint returned an unexpected response."
             )
-        return response
+        declared = response.headers.get("content-length")
+        if declared is not None:
+            try:
+                if int(declared) > self._max_bytes:
+                    await response.aclose()
+                    raise self._response_rejected(tool_call, "The endpoint response is too large.")
+            except ValueError:
+                pass
+        # Stream with a hard cap and a total read deadline instead of
+        # buffering an unbounded body and checking its size afterwards.
+        chunks: list[bytes] = []
+        total = 0
+        deadline = time.monotonic() + self._read_deadline
+        try:
+            async for chunk in response.aiter_bytes():
+                if time.monotonic() > deadline:
+                    raise self._response_rejected(tool_call, "The endpoint response took too long.")
+                total += len(chunk)
+                if total > self._max_bytes:
+                    raise self._response_rejected(tool_call, "The endpoint response is too large.")
+                chunks.append(chunk)
+        finally:
+            await response.aclose()
+        return httpx2.Response(
+            status_code=response.status_code,
+            headers=response.headers,
+            content=b"".join(chunks),
+            request=request,
+        )
 
     def _response_rejected(self, tool_call: bool, message: str) -> DomainError:
         """A response check failed. A tools/call may already have been applied."""

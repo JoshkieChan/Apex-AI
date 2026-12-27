@@ -42,6 +42,7 @@ def test_multistep_export_waits_for_approval(client: TestClient) -> None:
     assert waiting["executions"] == []
     approval_id = waiting["approvals"][0]["id"]
     assert waiting["approvals"][0]["capability_id"] == "records.export"
+    assert waiting["approvals"][0]["requested_by_subject"] == "dev-user"
     finished = client.post(
         f"/v1/approvals/{approval_id}/decision",
         headers=auth("dev-approver"),

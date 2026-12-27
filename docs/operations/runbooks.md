@@ -18,7 +18,7 @@ Escalate when the volume is missing or PostgreSQL will not start after the data 
 
 ## Migration failure
 
-Symptoms: the `migrate` container exits non-zero. API `/ready` stays 503 in production because `alembic_version` is not `0009_controls`.
+Symptoms: the `migrate` container exits non-zero. API `/ready` stays 503 in production because `alembic_version` is not `0010_rc6_hardening`.
 
 Impact: the new process must not serve traffic against a schema it does not understand.
 

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from datetime import datetime
+from datetime import datetime, timedelta
 from secrets import token_hex
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from apex.capabilities.registry import CapabilityRegistry, CapabilitySpec
@@ -52,6 +52,8 @@ from apex.runtime_ids import canonical_json, new_id
 from apex.secrets import validate_secret_reference
 
 logger = get_logger("connectors")
+
+PAIRING_CODE_TTL = timedelta(minutes=15)
 
 _MCP_SCOPES = frozenset({"records.lookup", "records.update"})
 
@@ -116,6 +118,7 @@ class ConnectionService:
                     owner_principal_id=actor_id,
                     pairing_state="unpaired",
                     pairing_code_hash=_hash_code(pairing_code),
+                    pairing_expires_at=now + PAIRING_CODE_TTL,
                     protocol_version="1",
                     health="unknown",
                     last_seen_at=None,
@@ -269,6 +272,8 @@ class ConnectionService:
         device = self._device(connection)
         if device is not None:
             device.pairing_state = "revoked"
+            device.pairing_code_hash = ""
+            device.pairing_expires_at = None
             device.health = "unavailable"
             device.updated_at = now
             mark_device_unavailable(device.device_key)
@@ -317,15 +322,55 @@ class ConnectionService:
             raise DomainError("not_found", "The device is not available.")
         if device.pairing_state == "revoked":
             raise DomainError("connection_unavailable", "The device pairing was revoked.")
+        if device.pairing_state != "unpaired" or not device.pairing_code_hash:
+            raise DomainError("pairing_rejected", "The pairing code is not valid.")
+        from apex.clock import ensure_aware
+
+        if device.pairing_expires_at is None or ensure_aware(
+            device.pairing_expires_at
+        ) <= ensure_aware(now):
+            raise DomainError(
+                "pairing_rejected", "The pairing code has expired. Rotate it for a new code."
+            )
         if not hmac.compare_digest(_hash_code(pairing_code), device.pairing_code_hash):
             raise DomainError("pairing_rejected", "The pairing code is not valid.")
         connection = self._session.get(Connection, device.connection_id)
         if connection is None or connection.state in {"revoked", "disabled"}:
             raise DomainError("connection_unavailable", "The connection cannot be paired.")
-        device.pairing_state = "paired"
-        device.health = "ok"
-        device.last_seen_at = now
-        device.updated_at = now
+        # Atomically consume the code: conditional UPDATE only succeeds while
+        # still unpaired with this exact hash and unexpired, so concurrent
+        # pairing attempts cannot both succeed (Codex PR #10 finding).
+        expected_hash = device.pairing_code_hash
+        result = self._session.execute(
+            update(DeviceRecord)
+            .where(
+                DeviceRecord.id == device_id,
+                DeviceRecord.owner_principal_id == actor_id,
+                DeviceRecord.pairing_state == "unpaired",
+                DeviceRecord.pairing_code_hash == expected_hash,
+                DeviceRecord.pairing_expires_at.is_not(None),
+                DeviceRecord.pairing_expires_at > ensure_aware(now),
+            )
+            .values(
+                pairing_code_hash="",
+                pairing_expires_at=None,
+                pairing_state="paired",
+                health="ok",
+                last_seen_at=now,
+                updated_at=now,
+            )
+            .returning(DeviceRecord.id)
+            .execution_options(synchronize_session=False)
+        )
+        claimed = result.scalar_one_or_none()
+        result.close()
+        if claimed is None:
+            self._session.rollback()
+            raise DomainError(
+                "pairing_rejected",
+                "The pairing code was already used or is no longer valid.",
+            )
+        self._session.expire(device)
         mark_device_paired(device.device_key)
         if connection.scopes:
             connection.state = "active"
@@ -347,6 +392,7 @@ class ConnectionService:
         _limit_rotation(device_id, now)
         code = token_hex(16)
         device.pairing_code_hash = _hash_code(code)
+        device.pairing_expires_at = now + PAIRING_CODE_TTL
         device.pairing_state = "unpaired"
         device.updated_at = now
         connection = self._session.get(Connection, device.connection_id)
@@ -409,7 +455,7 @@ class ConnectionService:
 
             tools = list_remote_tools(server, self._settings)
         saved = McpRegistrationService(self._session, self._registry, self._settings).discover(
-            server.server_key, tools, now
+            server.server_key, tools, now, actor_id=connection.owner_principal_id
         )
         connection.trust = "reviewed"
         connection.capability_fingerprint = _digest(

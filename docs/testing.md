@@ -1,4 +1,4 @@
-# Tester guide: v1.0.0rc5
+# Tester guide: v1.0.0rc6
 
 Apex AI is a provider-independent intelligence and execution runtime. A request
 becomes a typed intent, a plan limited to registered capabilities, an authority
@@ -6,24 +6,28 @@ decision, a controlled execution, and an independent verification. Model output
 cannot add a capability, skip approval, or mark a check passed. The default is
 deny.
 
-Prerequisites: Python 3.12 and [uv](https://docs.astral.sh/uv/); Node.js
+Prerequisites: Python 3.12 and [uv](https://docs.astral.sh/uv/); Node.js 22
 with npm only for the web UI, which runs in a second terminal while the API
 runs in the first. Port 8000 must be free — the demo/API binds
 `127.0.0.1:8000`. Budget about 5 minutes from clone to the authority checks
 on a cold machine; dependency downloads dominate.
 
-This guide is for evaluating the `1.0.0rc5` release candidate locally.
+This guide is for evaluating the `1.0.0rc6` release candidate locally.
 Starting from nothing:
 
 ```bash
 git clone https://github.com/JoshkieChan/Apex-AI.git
 cd Apex-AI
+# Until the operator publishes the v1.0.0rc6 tag, the same tree is the
+# release/rc6-hardening branch; this falls back to it automatically.
+git checkout v1.0.0rc6 2>/dev/null || git checkout release/rc6-hardening
 uv sync
 uv run python scripts/apex_demo.py
 ```
 
-Repository: https://github.com/JoshkieChan/Apex-AI · Release:
-https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc5 ·
+Repository: https://github.com/JoshkieChan/Apex-AI · Release (once the operator publishes the tag; until then use the
+`release/rc6-hardening` branch above):
+https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6 ·
 Development guide:
 https://github.com/JoshkieChan/Apex-AI/blob/main/docs/development.md
 
@@ -101,7 +105,7 @@ and at least 24 characters; if you set up manually, generate one with
 placeholder values are rejected.
 
 Prefer clicking to curling? Use the one canonical path: second terminal
-`cd web && npm ci && npm run dev`, open `http://127.0.0.1:5173`, enter the
+`cd web && npm ci && npm run dev`, open `http://127.0.0.1:5173` (Vite is pinned to that loopback host/port), enter the
 bootstrap value from your `.env` once in **1. Start here**, and click
 **Get local dev token**. Pasting `$USER` is advanced only. The UI holds that value in
 memory only for the tab session (never written to storage; **Forget

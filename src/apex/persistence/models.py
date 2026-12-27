@@ -19,6 +19,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -89,7 +90,14 @@ class PermissionGrant(Base):
 class Task(Base):
     __tablename__ = "tasks"
     __table_args__ = (
-        UniqueConstraint("principal_id", "idempotency_key", name="uq_tasks_principal_idempotency"),
+        Index(
+            "uq_tasks_principal_idempotency",
+            "principal_id",
+            "idempotency_key",
+            unique=True,
+            sqlite_where=text("idempotency_key IS NOT NULL"),
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
         CheckConstraint(_in_clause("status", _TASK_STATUSES), name="status"),
         Index("ix_tasks_status", "status"),
         Index("ix_tasks_principal_id", "principal_id"),
@@ -189,6 +197,13 @@ class Approval(Base):
         CheckConstraint(_in_clause("status", _APPROVAL_STATUSES), name="status"),
         Index("ix_approvals_task_id", "task_id"),
         Index("ix_approvals_status", "status"),
+        Index(
+            "uq_approvals_pending_step",
+            "plan_step_id",
+            unique=True,
+            sqlite_where=text("status = 'pending'"),
+            postgresql_where=text("status = 'pending'"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -232,6 +247,13 @@ class Execution(Base):
         ),
         Index("ix_executions_task_id", "task_id"),
         Index("ix_executions_outcome_certainty", "outcome_certainty"),
+        Index(
+            "uq_executions_running_step",
+            "plan_step_id",
+            unique=True,
+            sqlite_where=text("status = 'running'"),
+            postgresql_where=text("status = 'running'"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -707,6 +729,13 @@ class AgentInvocation(Base):
     __table_args__ = (
         UniqueConstraint("subtask_id", "attempt", name="uq_agent_invocations_attempt"),
         Index("ix_agent_invocations_goal", "goal_id"),
+        Index(
+            "uq_agent_invocations_running_subtask",
+            "subtask_id",
+            unique=True,
+            sqlite_where=text("status = 'running'"),
+            postgresql_where=text("status = 'running'"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -832,16 +861,21 @@ class InteractionRecord(Base):
 
     __tablename__ = "interactions"
     __table_args__ = (
-        UniqueConstraint(
+        Index(
+            "uq_interactions_principal_idempotency",
             "principal_id",
             "idempotency_key",
-            name="uq_interactions_principal_idempotency",
+            unique=True,
+            sqlite_where=text("idempotency_key IS NOT NULL"),
+            postgresql_where=text("idempotency_key IS NOT NULL"),
         ),
         CheckConstraint(
             "status IN ('completed', 'failed')",
             name="ck_interactions_status",
         ),
-        Index("ix_interactions_conversation", "conversation_id", "created_at"),
+        CheckConstraint("attempt >= 1", name="ck_interactions_attempt"),
+        Index("ix_interactions_conversation", "conversation_id", "created_at", "id"),
+        Index("ix_interactions_lease", "error_code", "lease_expires_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -858,7 +892,13 @@ class InteractionRecord(Base):
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     request_json: Mapped[dict[str, Any]] = mapped_column(JSON)
     response_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    lease_owner: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        UtcDateTime(), nullable=True, default=None
+    )
     created_at: Mapped[datetime] = mapped_column(UtcDateTime())
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime())
 
 
 class MediaObject(Base):
@@ -1004,6 +1044,13 @@ class DeviceRecord(Base):
             "health IN ('unknown', 'ok', 'unavailable')",
             name="ck_devices_health",
         ),
+        Index(
+            "uq_devices_unpaired_code_hash",
+            "pairing_code_hash",
+            unique=True,
+            sqlite_where=text("pairing_state = 'unpaired' AND pairing_code_hash <> ''"),
+            postgresql_where=text("pairing_state = 'unpaired' AND pairing_code_hash <> ''"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -1017,6 +1064,9 @@ class DeviceRecord(Base):
     )
     pairing_state: Mapped[str] = mapped_column(String(32), default="unpaired")
     pairing_code_hash: Mapped[str] = mapped_column(String(64))
+    pairing_expires_at: Mapped[datetime | None] = mapped_column(
+        UtcDateTime(), nullable=True, default=None
+    )
     protocol_version: Mapped[str] = mapped_column(String(32), default="1")
     health: Mapped[str] = mapped_column(String(32), default="unknown")
     last_seen_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)

@@ -1,6 +1,6 @@
 # Operations and security
 
-The supported shape is one API process, one worker, and PostgreSQL 16. Schema revision `0009_controls`. The image runs as `nobody`. Development token issuance is off when `APEX_ENVIRONMENT=production`.
+The supported shape is one API process, one worker, and PostgreSQL 16. Schema revision `0010_rc6_hardening`. The image runs as `nobody`. Development token issuance is off when `APEX_ENVIRONMENT=production`.
 
 This page points at the existing records. The open release requirements live only in the [v1.0 checklist](../release/v1.0.md).
 
@@ -32,4 +32,4 @@ These remain unchecked in [docs/release/v1.0.md](../release/v1.0.md):
 4. Live provider or connector validation with authorized credentials. CI uses mocks and the in-process fixtures.
 5. An explicit choice to publish or deploy. This candidate does not make that choice.
 
-Version `1.0.0rc5` is the release candidate. Merging code into `main` does not deploy it and does not publish a GitHub release.
+Version `1.0.0rc6` is the release candidate. Merging code into `main` does not deploy it and does not publish a GitHub release.

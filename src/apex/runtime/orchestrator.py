@@ -194,12 +194,12 @@ class Orchestrator:
         stored = self._require_task(task.id)
         return task_view(self.ctx.session, stored), True
 
-    def advance(self, task_id: str) -> None:
+    def advance(self, task_id: str, *, recovery: bool = False) -> None:
         """Claim the task and move it as far as the current approvals allow."""
         task = get_task(self.ctx.session, task_id)
         if task is None or TaskStatus(task.status) in IDLE_TASK_STATUSES:
             return
-        if not self._claim(task_id):
+        if not self._claim(task_id, recovery=recovery):
             return
         try:
             with traced("apex.task.advance", task_id=task_id):
@@ -641,6 +641,7 @@ class Orchestrator:
             )
             self._persist_verification(task.id, execution.id, report)
             if report.status == VerificationStatus.inconclusive:
+                self.ctx.session.commit()
                 raise DomainError(
                     "outcome_uncertain",
                     "Verification could not establish the external outcome.",
@@ -875,7 +876,7 @@ class Orchestrator:
         except DomainError:
             self.ctx.session.rollback()
 
-    def _claim(self, task_id: str) -> bool:
+    def _claim(self, task_id: str, *, recovery: bool = False) -> bool:
         now = self.ctx.clock.now()
         expiry = now + timedelta(seconds=self.ctx.settings.lease_seconds)
         owner = self.ctx.settings.instance_id
@@ -890,7 +891,14 @@ class Orchestrator:
                     Task.lease_owner == owner,
                 )
             )
-            .values(lease_owner=owner, lease_expires_at=expiry, updated_at=now)
+            .values(
+                lease_owner=owner,
+                lease_expires_at=expiry,
+                updated_at=now,
+                # The attempt increment is part of the claim CAS: a worker
+                # that loses the claim does not burn an attempt.
+                attempt_count=Task.attempt_count + 1 if recovery else Task.attempt_count,
+            )
             .execution_options(synchronize_session=False)
         )
         self.ctx.session.commit()

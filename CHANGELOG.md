@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.0rc6
+
+Audit-hardening candidate (schema `0010_rc6_hardening`). Interaction
+attempt/lease fencing; secret-reference allowlist (breaking:
+`env:MCP_TOKEN`/`vault:mcp` style references are rejected — use
+`env:APEX_MCP_*`, `file:MCP_*`, `vault:apex/mcp/*`); non-global egress
+blocking; streaming caps/deadlines; pre-dispatch recheck with approval
+unburned on pre-dispatch failure; owner-scoped MCP admin with 409
+mismatch, omitted-tool disable, sibling revoke; pairing-code
+expiry/consumption; scoped approver reads; config bounds; terminal
+memory forget/purge; remote MCP verification inconclusive without
+readback; tester-UI canonical principal/guards/health; governance
+files and fixed issue template. Not a production or GA release.
+
 ## 1.0.0rc5
 
 Tester-activation polish candidate. One canonical first step everywhere

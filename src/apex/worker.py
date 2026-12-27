@@ -118,10 +118,7 @@ def _recover_tasks(
                 if task_id in expired_ids and task.attempt_count >= settings.max_task_attempts:
                     orchestrator.fail_exhausted(task_id)
                 else:
-                    if task_id in expired_ids:
-                        task.attempt_count += 1
-                        session.commit()
-                    orchestrator.advance(task_id)
+                    orchestrator.advance(task_id, recovery=task_id in expired_ids)
                 outcome = _task_outcome(session, task_id)
             except Exception:  # noqa: BLE001
                 session.rollback()

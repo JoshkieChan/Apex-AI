@@ -122,3 +122,13 @@ def test_subprocess_env_scrubs_inherited_apex_and_provider_settings() -> None:
     assert "APEX_POSTGRES_HOST" not in env
     assert "OPENAI_API_KEY" not in env
     assert "ANTHROPIC_API_KEY" not in env
+
+
+def test_demo_never_prints_a_token() -> None:
+    """Demo output must be screenshot-safe: issuance is verified, not printed."""
+    source = (Path(__file__).resolve().parents[2] / "scripts" / "apex_demo.py").read_text(
+        encoding="utf-8"
+    )
+    assert "print(token)" not in source
+    assert "safe to screenshot" in source
+    assert "127.0.0.1:5173" in source

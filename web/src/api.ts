@@ -232,6 +232,8 @@ export interface AuthorityCheck {
   title: string;
   guidance: string;
   request?: string;
+  /** Loaded principal must be one of these; empty means bootstrap-driven. */
+  requiredPrincipals: string[];
 }
 
 export const AUTHORITY_CHECKS: AuthorityCheck[] = [
@@ -240,6 +242,7 @@ export const AUTHORITY_CHECKS: AuthorityCheck[] = [
     title: "Allowed + verified",
     guidance: "Run as dev-user. The grant allows text.analyze, so it executes and verification passes.",
     request: "Count the words in the following text: Apex keeps authority explicit",
+    requiredPrincipals: ["dev-user"],
   },
   {
     id: "denied",
@@ -247,6 +250,7 @@ export const AUTHORITY_CHECKS: AuthorityCheck[] = [
     guidance:
       "Switch to dev-restricted or dev-denied above, load that token, then run. No grant means no execution.",
     request: "Count the words in the following text: hello",
+    requiredPrincipals: ["dev-restricted", "dev-denied"],
   },
   {
     id: "approval",
@@ -255,6 +259,7 @@ export const AUTHORITY_CHECKS: AuthorityCheck[] = [
       "Run as dev-user. Export needs approval, and the mechanism is different-principal approval: the requesting principal cannot approve its own operation, so self-approval is refused and dev-approver (which holds the authority.approve grant) can complete it. That proves the principals differ; in local dev one person may hold both tokens, so it is not by itself proof of two distinct humans.",
     request:
       "Count the words in 'alpha beta' and export the analysis to the archive labeled team-archive",
+    requiredPrincipals: ["dev-user"],
   },
   {
     id: "mcp-fixture",
@@ -262,12 +267,15 @@ export const AUTHORITY_CHECKS: AuthorityCheck[] = [
     guidance:
       "Fixture, not a live MCP server: registers the in-process records_lookup tool as dev-registrar, then runs it as dev-user under the records.lookup grant with verification. Discovery alone does not register or execute a tool.",
     request: "Look up fixture record alpha",
+    // Bootstrap-driven: mints dev-registrar, then switches to dev-user.
+    requiredPrincipals: [],
   },
   {
     id: "delegation",
     title: "Delegation cannot widen authority",
     guidance:
       "Run as dev-user. This attempts to delegate the control-plane authority.approve permission to dev-restricted — a different principal, so a refusal cannot be explained by the ban on delegating to yourself. Authority must refuse because control-plane permissions are non-delegable.",
+    requiredPrincipals: ["dev-user"],
   },
 ];
 
@@ -275,12 +283,20 @@ export interface TaskApproval {
   id: string;
   capability_id: string;
   status: string;
+  operation_hash?: string;
+  canonical_payload?: Record<string, unknown>;
+  canonical_bindings?: Record<string, unknown>;
+  requested_by_principal_id?: string;
+  requested_by_subject?: string | null;
+  expires_at?: string;
 }
 
 export interface TaskExecution {
   capability_id: string;
   status: string;
   error_code?: string | null;
+  attempt?: number;
+  outcome_certainty?: string;
 }
 
 export interface TaskVerification {
@@ -297,6 +313,16 @@ export interface TaskResponse {
   error?: { code: string; message: string } | null;
   approvals?: TaskApproval[];
   executions?: TaskExecution[];
+  plan?: {
+    steps?: {
+      step_index: number;
+      capability_id: string;
+      status: string;
+      permission_key: string;
+      risk: string;
+      verification_kind: string;
+    }[];
+  } | null;
   verifications?: TaskVerification[];
 }
 
@@ -415,9 +441,22 @@ export function summarizeTask(task: TaskResponse, ranAsPrincipal = ""): Authorit
     `Status: ${task.status}${task.outcome_kind ? ` · Outcome: ${task.outcome_kind}` : ""}`,
     typeof wordCount === "number" ? `Result: word_count ${wordCount}` : "",
     stepOutput ? `Result: ${stepOutput}` : "",
-    approvals.length
-      ? `Approvals: ${approvals.map((item) => `${item.capability_id} (${item.status})`).join(", ")}`
-      : "",
+    ...(task.plan?.steps ?? []).map(
+      (step) =>
+        `Plan step ${step.step_index}: ${step.capability_id} (${step.status}, ` +
+        `${step.permission_key}, risk ${step.risk}, verification ${step.verification_kind})`,
+    ),
+    ...executions.map(
+      (item) =>
+        `Execution: ${item.capability_id} attempt ${item.attempt ?? "?"} (${item.status}` +
+        `${item.outcome_certainty ? `, outcome ${item.outcome_certainty}` : ""})`,
+    ),
+    ...approvals.flatMap((item) => approvalDetailLines(item)),
+    ...verifications.flatMap((item) =>
+      item.checks.map(
+        (check) => `Verification check ${check.name}: ${check.passed ? "passed" : "failed"} — ${check.detail}`,
+      ),
+    ),
     task.error ? `Error: ${task.error.code} — ${task.error.message}` : "",
   ].filter(Boolean);
   return {
@@ -450,4 +489,61 @@ export function summarizeRefusal(
     ranAs: ranAsPrincipal ? `Ran as ${ranAsPrincipal}` : "Ran as an unknown principal",
     ranAsPrincipal,
   };
+}
+
+/**
+ * The canonical principal is the token subject (confirmed against
+ * GET /v1/principal when available), never a display label or the
+ * select's current value. A known/selected principal is only a fallback
+ * for an opaque token whose claims cannot be read.
+ */
+export function canonicalPrincipal(
+  knownPrincipal: string | undefined,
+  claimSubject: string | null,
+): string | null {
+  return claimSubject ?? knownPrincipal ?? null;
+}
+
+export function wrongPrincipal(check: AuthorityCheck, loadedPrincipal: string | null): boolean {
+  return (
+    check.requiredPrincipals.length > 0 &&
+    (loadedPrincipal === null || !check.requiredPrincipals.includes(loadedPrincipal))
+  );
+}
+
+/** Turn a fetch network failure into actionable local-demo guidance. */
+export function networkErrorGuidance(caught: unknown, apiBase: string): string {
+  const raw = caught instanceof Error ? caught.message : String(caught);
+  if (/failed to fetch|networkerror|load failed/i.test(raw)) {
+    return (
+      `Could not reach the Apex API at ${apiBase}. Check that the demo/API is running ` +
+      "(uv run python scripts/apex_demo.py in a second terminal), that it is listening on " +
+      "127.0.0.1:8000, and that this page's origin is allowed by CORS " +
+      "(APEX_CORS_ORIGINS). Then retry."
+    );
+  }
+  return raw;
+}
+
+export function approvalDetailLines(approval: TaskApproval): string[] {
+  const lines = [
+    `Approval for ${approval.capability_id} (${approval.status})`,
+    approval.operation_hash ? `Operation hash: ${approval.operation_hash}` : "",
+    approval.expires_at ? `Expires: ${approval.expires_at}` : "",
+    approval.requested_by_subject
+      ? `Requested by: ${approval.requested_by_subject}` +
+        (approval.requested_by_principal_id
+          ? ` (principal id ${approval.requested_by_principal_id})`
+          : "")
+      : approval.requested_by_principal_id
+        ? `Requested by principal id: ${approval.requested_by_principal_id}`
+        : "",
+    approval.canonical_payload
+      ? `Payload: ${JSON.stringify(approval.canonical_payload)}`
+      : "",
+    approval.canonical_bindings
+      ? `Bindings: ${JSON.stringify(approval.canonical_bindings)}`
+      : "",
+  ];
+  return lines.filter(Boolean);
 }

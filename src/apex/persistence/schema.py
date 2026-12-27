@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from apex.config import Settings
 
-SCHEMA_REVISION = "0009_controls"
+SCHEMA_REVISION = "0010_rc6_hardening"
 
 
 def schema_compatible(session: Session, settings: Settings) -> bool:

@@ -189,7 +189,7 @@ def _check() -> None:
         version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
     if marker is None or marker[0] != MARKER:
         raise SystemExit("restored control row does not match the dump")
-    if version is None or version[0] != "0009_controls":
+    if version is None or version[0] != "0010_rc6_hardening":
         raise SystemExit("restored schema revision does not match")
 
 

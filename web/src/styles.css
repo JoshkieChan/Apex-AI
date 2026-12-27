@@ -89,7 +89,15 @@ section form,
 /* Result cards from a previous principal/token: visible as evidence of that
    run, clearly not current. */
 .stale {
-  opacity: 0.55;
+  /* Keep text contrast readable; the stale note carries the meaning. */
+  opacity: 0.85;
+  border-left: 4px solid #8a6d1f;
+  padding-left: 8px;
+}
+
+:focus-visible {
+  outline: 3px solid #1a5fb4;
+  outline-offset: 2px;
 }
 
 .stale-note {

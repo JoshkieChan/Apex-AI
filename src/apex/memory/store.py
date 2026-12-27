@@ -344,7 +344,12 @@ class MemoryStore:
         return _view(record, now)
 
     def purge_due(self, actor: Principal | None = None) -> int:
-        """Physically remove deleted memories past retention. The tombstone has no content."""
+        """Physically remove terminal memories past retention.
+
+        Deleted, superseded, and expired rows are all terminal: their
+        revision content is removed and only a content-free tombstone
+        remains. Backups/WAL outside this process are not erased.
+        """
         now = self._clock.now()
         if actor is not None and not can_manage(self._session, actor, now):
             raise DomainError("permission_denied", "The principal cannot purge memory.")
@@ -352,9 +357,9 @@ class MemoryStore:
         rows = list(
             self._session.scalars(
                 select(MemoryRecord).where(
-                    MemoryRecord.lifecycle == "deleted",
-                    MemoryRecord.deleted_at.is_not(None),
-                    MemoryRecord.deleted_at <= cutoff,
+                    MemoryRecord.lifecycle.in_(("deleted", "superseded", "expired")),
+                    ((MemoryRecord.deleted_at.is_not(None)) & (MemoryRecord.deleted_at <= cutoff))
+                    | (MemoryRecord.updated_at <= cutoff),
                 )
             )
         )
@@ -446,7 +451,7 @@ class MemoryStore:
                 select(MemoryRecord).where(
                     MemoryRecord.scope_type == request.scope_type,
                     MemoryRecord.scope_id == scope_id,
-                    MemoryRecord.lifecycle.notin_(("deleted", "superseded")),
+                    MemoryRecord.lifecycle != "deleted",
                 )
             )
         )
@@ -853,7 +858,7 @@ class MemoryStore:
             self._session.scalars(
                 select(MemoryRecord)
                 .where(
-                    MemoryRecord.lifecycle == "active",
+                    MemoryRecord.lifecycle.in_(("active", "candidate")),
                     MemoryRecord.expires_at.is_not(None),
                     MemoryRecord.expires_at <= now,
                 )

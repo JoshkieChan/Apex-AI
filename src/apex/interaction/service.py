@@ -80,6 +80,8 @@ class InteractionService:
         self._settings = settings
         self._provider = provider
         self._root = media_root
+        self._fence_owner = ""
+        self._fence_attempt = 0
 
     def ingest(self, actor: Principal, data: bytes, *, provenance: str = "user") -> MediaView:
         self.sweep()
@@ -101,7 +103,7 @@ class InteractionService:
         rows = self._session.scalars(
             select(InteractionRecord)
             .where(InteractionRecord.conversation_id == conversation.id)
-            .order_by(InteractionRecord.created_at)
+            .order_by(InteractionRecord.created_at, InteractionRecord.id)
         ).all()
         return ConversationView(
             id=conversation.id,
@@ -145,6 +147,9 @@ class InteractionService:
             self._provider_exit(row, exc)
             self._session.commit()
             if exc.sent and exc.confirmed:
+                # Cleanup is best-effort after the outcome is committed: a
+                # failed unlink leaves a tombstone for sweep() to retry and
+                # must not mask the stored provider outcome with a 500.
                 self._unlink(unlink, interaction_id=row.id)
             _log(row, body, "failed", _media_bytes(inputs))
             if exc.sent and not exc.confirmed:
@@ -157,9 +162,8 @@ class InteractionService:
                 "The model provider did not complete the interaction.",
             ) from exc
         except DomainError as exc:
-            if row.error_code == "dispatched":
-                row.response_json = None
-                self._session.commit()
+            if self._stored_error_code(row) == "dispatched":
+                self._session.rollback()
                 _log(row, body, "failed", _media_bytes(inputs))
                 raise DomainError(
                     "outcome_uncertain",
@@ -170,8 +174,8 @@ class InteractionService:
             )
             raise
         except Exception as exc:
-            if row.error_code == "dispatched":
-                self._session.commit()
+            if self._stored_error_code(row) == "dispatched":
+                self._session.rollback()
                 _log(row, body, "failed", _media_bytes(inputs))
                 raise
             self._close_before_dispatch(
@@ -181,32 +185,54 @@ class InteractionService:
         self._release_inputs(inputs, body, conversation, now, unlink)
         if generated is not None:
             unlink = [path for path in unlink if path != generated]
+        self._finalize(row, view)
         self._session.commit()
+        # The completed outcome is committed. Media cleanup failure returns
+        # the stored result; sweep() retries the tombstoned files.
         self._unlink(unlink, interaction_id=row.id)
         _log(row, body, row.status, _media_bytes(inputs))
         return Submitted(view=view, unlink=[])
 
     def sweep(self) -> None:
-        """Delete expired rows and orphan files. Missing files are not an error."""
+        """Delete expired media and retry tombstoned files, one file at a time.
+
+        A file that cannot be unlinked keeps its tombstone row and is
+        retried on the next sweep; one bad file does not stop the rest.
+        Missing files are not an error.
+        """
         now = self._clock.now()
-        rows = self._session.scalars(
-            select(MediaObject).where(MediaObject.deleted_at.is_(None))
-        ).all()
+        rows = list(self._session.scalars(select(MediaObject)).all())
         live: set[str] = set()
+        retry: list[Path] = []
         for row in rows:
-            if ensure_aware(row.expires_at) <= now:
+            if row.deleted_at is not None:
+                retry.append(media_path(self._root, row.storage_key))
+            elif ensure_aware(row.expires_at) <= now:
                 self._delete_row(row, now)
+                retry.append(media_path(self._root, row.storage_key))
             else:
                 live.add(row.storage_key)
         self._session.flush()
+        for path in retry:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                _LOG.warning("interaction media sweep retry failed file=%s", path.name)
         if not self._root.exists():
             return
         cutoff = now.timestamp() - 300
-        for path in self._root.iterdir():
-            if not path.is_file() or path.name in live:
-                continue
-            if path.stat().st_mtime < cutoff and _hex_key(path.name):
-                path.unlink(missing_ok=True)
+        try:
+            entries = list(self._root.iterdir())
+        except OSError:
+            return
+        for path in entries:
+            try:
+                if not path.is_file() or path.name in live:
+                    continue
+                if path.stat().st_mtime < cutoff and _hex_key(path.name):
+                    path.unlink(missing_ok=True)
+            except OSError:
+                _LOG.warning("interaction media sweep orphan failed file=%s", path.name)
 
     def _complete(
         self,
@@ -221,8 +247,7 @@ class InteractionService:
         history = self._history(conversation.id, row.id)
         memory_lines = self._memory_lines(actor, body)
         if any(part.kind == "audio" for part in body.parts):
-            row.error_code = "dispatched"
-            self._session.commit()
+            self._dispatch(row)
         parts, outputs = self._normalize_inputs(body, inputs)
         turn = ProviderTurn(
             policy=_POLICY,
@@ -230,8 +255,7 @@ class InteractionService:
             parts=tuple(parts),
             timeout_seconds=self._settings.request_timeout_seconds,
         )
-        row.error_code = "dispatched"
-        self._session.commit()
+        self._dispatch(row)
         reply = self._provider.respond(turn)
         if len(reply.text) > _MAX_TEXT:
             raise ProviderError(
@@ -292,9 +316,6 @@ class InteractionService:
             speech_error=speech_error,
             created_at=row.created_at,
         )
-        row.status = "completed"
-        row.error_code = None
-        row.response_json = view.model_dump(mode="json")
         conversation.updated_at = now
         return view, generated
 
@@ -381,6 +402,10 @@ class InteractionService:
             self._delete_row(row, now)
             unlink.append(media_path(self._root, row.storage_key))
 
+    def _new_lease(self, now: datetime) -> tuple[str, datetime]:
+        owner = f"{self._settings.instance_id}:{uuid.uuid4().hex[:16]}"[:64]
+        return owner, now + timedelta(seconds=self._settings.lease_seconds)
+
     def _reserve(
         self,
         actor: Principal,
@@ -393,6 +418,7 @@ class InteractionService:
         existing = self._claim(actor, body.idempotency_key, canonical)
         if existing is not None:
             return existing
+        owner, expires = self._new_lease(now)
         row = InteractionRecord(
             id=new_id(),
             conversation_id=conversation.id,
@@ -404,7 +430,11 @@ class InteractionService:
             error_code="reserved",
             request_json=canonical,
             response_json=None,
+            attempt=1,
+            lease_owner=owner,
+            lease_expires_at=expires,
             created_at=now,
+            updated_at=now,
         )
         self._session.add(row)
         try:
@@ -415,6 +445,8 @@ class InteractionService:
             if claimed is None:
                 raise
             return claimed
+        self._fence_owner = owner
+        self._fence_attempt = 1
         return row
 
     def _claim(
@@ -429,24 +461,28 @@ class InteractionService:
         replayed = self._replay(existing, canonical)
         if replayed is not None:
             raise _Replay(replayed)
-        expected = existing.error_code
+        # CAS on (attempt, error_code): attempt is the fence epoch. Only the
+        # update that still sees the old epoch wins, so two reclaimers cannot
+        # both proceed, and created_at (conversation ordering) never moves.
+        expected_code = existing.error_code
+        expected_attempt = existing.attempt
         now = self._clock.now()
-        filters = [
-            InteractionRecord.id == existing.id,
-            InteractionRecord.error_code == expected,
-        ]
-        if expected == "reserved":
-            # The timestamp is the attempt epoch. Only the update that still
-            # sees the expired epoch wins, so two reclaimers cannot both proceed.
-            filters.append(InteractionRecord.created_at == ensure_aware(existing.created_at))
+        owner, expires = self._new_lease(now)
         result = self._session.execute(
             update(InteractionRecord)
-            .where(*filters)
+            .where(
+                InteractionRecord.id == existing.id,
+                InteractionRecord.attempt == expected_attempt,
+                InteractionRecord.error_code == expected_code,
+            )
             .values(
                 error_code="reserved",
                 status="failed",
                 response_json=None,
-                created_at=now,
+                attempt=expected_attempt + 1,
+                lease_owner=owner,
+                lease_expires_at=expires,
+                updated_at=now,
             )
             .returning(InteractionRecord.id)
             .execution_options(synchronize_session=False)
@@ -455,8 +491,11 @@ class InteractionService:
         result.close()
         self._session.commit()
         if claimed is not None:
+            self._fence_owner = owner
+            self._fence_attempt = expected_attempt + 1
             self._session.expire_all()
             return self._existing(actor, key)
+        self._session.expire_all()
         current = self._existing(actor, key)
         if current is None:
             return None
@@ -465,11 +504,84 @@ class InteractionService:
             raise _Replay(replayed)
         raise DomainError("in_progress", "This interaction is already in progress.")
 
+    def _transition(
+        self,
+        row: InteractionRecord,
+        *,
+        expected: tuple[str | None, ...],
+        values: dict[str, object],
+    ) -> None:
+        """Fenced transition: only the current attempt/lease owner may write.
+
+        A stale owner whose lease was reclaimed (attempt incremented) fails
+        here instead of overwriting the new attempt's row (hybrid row) or
+        sending to the provider a second time.
+        """
+        now = self._clock.now()
+        result = self._session.execute(
+            update(InteractionRecord)
+            .where(
+                InteractionRecord.id == row.id,
+                InteractionRecord.attempt == self._fence_attempt,
+                InteractionRecord.lease_owner == self._fence_owner,
+                InteractionRecord.error_code.in_(expected),
+            )
+            .values(updated_at=now, **values)
+            .returning(InteractionRecord.id)
+            .execution_options(synchronize_session=False)
+        )
+        changed = result.scalar_one_or_none()
+        result.close()
+        if changed is None:
+            self._session.rollback()
+            raise DomainError(
+                "outcome_uncertain",
+                "This interaction was reclaimed by another attempt; "
+                "the stored outcome was not overwritten.",
+            )
+        self._session.expire(row)
+
+    def _dispatch(self, row: InteractionRecord) -> None:
+        """reserved -> dispatched, fenced. Commits before the provider call."""
+        if self._stored_error_code(row) == "dispatched":
+            return
+        expires = self._clock.now() + timedelta(
+            seconds=self._settings.lease_seconds + self._settings.request_timeout_seconds
+        )
+        self._transition(
+            row,
+            expected=("reserved",),
+            values={"error_code": "dispatched", "lease_expires_at": expires},
+        )
+        self._session.commit()
+
+    def _finalize(self, row: InteractionRecord, view: InteractionView) -> None:
+        self._transition(
+            row,
+            expected=("dispatched", "reserved"),
+            values={
+                "status": "completed",
+                "error_code": None,
+                "response_json": view.model_dump(mode="json"),
+                "lease_owner": None,
+                "lease_expires_at": None,
+            },
+        )
+        self._session.refresh(row)
+
+    def _stored_error_code(self, row: InteractionRecord) -> str | None:
+        self._session.expire(row)
+        return row.error_code
+
     def _provider_exit(self, row: InteractionRecord, exc: ProviderError) -> None:
         if exc.sent and not exc.confirmed:
-            row.status = "failed"
-            row.error_code = "dispatched"
-            row.response_json = None
+            # Stay dispatched/uncertain; only stamp the attempt. The lease
+            # is left to expire; a dispatched row is never reclaimed.
+            self._transition(
+                row,
+                expected=("dispatched", "reserved"),
+                values={"status": "failed", "error_code": "dispatched", "response_json": None},
+            )
             return
         if not exc.sent:
             self._abandon(row, exc.code)
@@ -478,9 +590,19 @@ class InteractionService:
 
     def _abandon(self, row: InteractionRecord, code: str) -> None:
         """Record a failure that happened before the provider request was sent."""
-        row.status = "failed"
-        row.error_code = code
-        row.response_json = None
+        # The provider reports the request was not sent, so a dispatched
+        # marker from this same fenced attempt may be abandoned for retry.
+        self._transition(
+            row,
+            expected=("reserved", "dispatched"),
+            values={
+                "status": "failed",
+                "error_code": code,
+                "response_json": None,
+                "lease_owner": None,
+                "lease_expires_at": None,
+            },
+        )
 
     def _close_before_dispatch(
         self,
@@ -498,23 +620,25 @@ class InteractionService:
 
         A key can submit the same payload again, so those files stay until that
         retry or the TTL. A turn with no key has ended: its files are deleted
-        after the failure row is committed. Cleanup failure does not erase that
-        row and is not reported as a successful turn.
+        after the failure row is committed. Cleanup failure is best-effort:
+        the tombstone stays for sweep() and the original failure is reported.
         """
+        del cause
         self._abandon(row, code)
         if not body.idempotency_key:
             self._release_inputs(inputs, body, conversation, now, unlink)
         self._session.commit()
         if not body.idempotency_key:
-            try:
-                self._unlink(unlink, interaction_id=row.id)
-            except DomainError as cleanup:
-                if cause is not None:
-                    raise cleanup from cause
-                raise
+            self._unlink(unlink, interaction_id=row.id)
         _log(row, body, "failed", _media_bytes(inputs))
 
-    def _unlink(self, paths: list[Path], *, interaction_id: str) -> None:
+    def _unlink(self, paths: list[Path], *, interaction_id: str) -> int:
+        """Best-effort per-file unlink. Returns the failure count; never raises.
+
+        Callers invoke this only after the outcome is committed, so a cleanup
+        failure must not turn a stored result into a 500. Tombstoned rows are
+        retried by sweep().
+        """
         failed = 0
         for path in paths:
             try:
@@ -523,24 +647,29 @@ class InteractionService:
                 failed += 1
         if failed:
             _LOG.error(
-                "interaction media cleanup failed id=%s files=%s",
+                "interaction media cleanup deferred id=%s files=%s",
                 interaction_id,
                 failed,
             )
-            raise DomainError(
-                "media_cleanup_failed",
-                "Request media could not be deleted.",
-            )
+        return failed
 
     def _fail(self, row: InteractionRecord, code: str) -> None:
-        row.status = "failed"
-        row.error_code = code
-        row.response_json = {
-            "id": row.id,
-            "conversation_id": row.conversation_id,
-            "status": "failed",
-            "error_code": code,
-        }
+        self._transition(
+            row,
+            expected=("dispatched", "reserved"),
+            values={
+                "status": "failed",
+                "error_code": code,
+                "response_json": {
+                    "id": row.id,
+                    "conversation_id": row.conversation_id,
+                    "status": "failed",
+                    "error_code": code,
+                },
+                "lease_owner": None,
+                "lease_expires_at": None,
+            },
+        )
 
     def _replay(
         self, existing: InteractionRecord, canonical: dict[str, object]
@@ -566,10 +695,13 @@ class InteractionService:
         return Submitted(view=_stored_view(existing), unlink=[])
 
     def _reservation_current(self, row: InteractionRecord) -> bool:
-        """A reserved row younger than the worker lease is still in this process."""
-        started = ensure_aware(row.created_at)
-        window = timedelta(seconds=self._settings.lease_seconds)
-        return started + window > self._clock.now()
+        """A reserved row is current only while its lease is unexpired."""
+        if row.lease_expires_at is not None:
+            return ensure_aware(row.lease_expires_at) > self._clock.now()
+        # Rows written before the lease columns existed have no lease; their
+        # last update is the only epoch available.
+        started = ensure_aware(row.updated_at or row.created_at)
+        return started + timedelta(seconds=self._settings.lease_seconds) > self._clock.now()
 
     def _existing(self, actor: Principal, key: str | None) -> InteractionRecord | None:
         if not key:
@@ -633,7 +765,7 @@ class InteractionService:
                 InteractionRecord.status == "completed",
                 InteractionRecord.id != current_id,
             )
-            .order_by(InteractionRecord.created_at.desc())
+            .order_by(InteractionRecord.created_at.desc(), InteractionRecord.id.desc())
             .limit(8)
         ).all()
         lines: list[str] = []

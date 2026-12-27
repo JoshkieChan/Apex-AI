@@ -213,6 +213,8 @@ class CoordinationService:
                     )
                 self._set_status(goal, "running")
                 progressed = False
+                # Wave size only: subtasks in a wave run sequentially in
+                # this worker, not in parallel.
                 for subtask in ready[: self._settings.max_goal_concurrency]:
                     progressed = self._run_one(goal, task, actor, subtask) or progressed
                     self._session.commit()

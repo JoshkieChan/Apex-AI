@@ -46,6 +46,21 @@ def verify_execution(
             )
         )
         return _report(checks)
+    if verification_kind.endswith(".remote_no_readback"):
+        return VerificationReport(
+            status=VerificationStatus.inconclusive,
+            checks=[
+                CheckResult(
+                    name="independent_readback",
+                    passed=False,
+                    detail=(
+                        "Remote MCP has no independent readback in this candidate; "
+                        "the tool response alone does not verify the outcome."
+                    ),
+                )
+            ],
+            summary="Verification is inconclusive without an independent readback.",
+        )
     checker = _CHECKERS.get(verification_kind)
     if checker is None:
         checks.append(

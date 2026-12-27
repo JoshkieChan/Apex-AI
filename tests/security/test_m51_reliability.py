@@ -452,7 +452,7 @@ def test_file_and_vault_secrets_fail_closed(
         30,
         httpx.Client(transport=httpx.MockTransport(_ok)),
     )
-    assert vault.resolve("vault:mcp") == "from-vault"
+    assert vault.resolve("vault:apex/mcp/token") == "from-vault"
 
     def _down(_request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("vault unavailable")
@@ -465,12 +465,12 @@ def test_file_and_vault_secrets_fail_closed(
         httpx.Client(transport=httpx.MockTransport(_down)),
     )
     with pytest.raises(DomainError) as denied:
-        outage.resolve("vault:mcp")
+        outage.resolve("vault:apex/mcp/token")
     assert "from-vault" not in str(denied.value)
     refused = VaultSecretProvider("https://vault.example", "APEX_VAULT_TOKEN", "secret", 30)
     monkeypatch.delenv("APEX_VAULT_TOKEN")
     with pytest.raises(DomainError):
-        refused.resolve("vault:other")
+        refused.resolve("vault:apex/other")
 
 
 def test_production_accepts_file_secrets_and_rejects_env_fallback(tmp_path: Path) -> None:

@@ -22,7 +22,7 @@ from apex.contracts.schemas import (
     VerificationStatus,
     VerificationView,
 )
-from apex.persistence.models import Task
+from apex.persistence.models import Principal, Task
 from apex.persistence.repository import (
     approvals_for_task,
     events_for_task,
@@ -84,6 +84,12 @@ def task_view(session: Session, task: Task) -> TaskView:
                 canonical_payload=dict(approval.canonical_payload),
                 canonical_bindings=dict(approval.canonical_bindings),
                 requested_by_principal_id=approval.requested_by_principal_id,
+                requested_by_subject=(
+                    requester.external_key
+                    if (requester := session.get(Principal, approval.requested_by_principal_id))
+                    is not None
+                    else None
+                ),
                 decided_by_principal_id=approval.decided_by_principal_id,
                 reason=approval.reason,
                 expires_at=approval.expires_at,
