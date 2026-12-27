@@ -21,7 +21,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "mypy>=1.13",
+    "mypy>=2.5.0",
     "pytest>=8.3",
     "ruff>=0.8",
 ]
@@ -78,7 +78,7 @@ ignore_missing_imports = true
 
 [dependency-groups]
 dev = [
-    "mypy>=1.13",
+    "mypy>=2.5.0",
     "pytest>=8.3",
     "ruff>=0.8",
 ]
