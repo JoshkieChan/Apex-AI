@@ -110,7 +110,7 @@ Limitation: `created_at` is the current attempt epoch after a reclaim, not a sep
 
 No additional critical or high-severity defect was changed in this pass. Identity remains a validated RS256 bearer token. Grants default to deny. Delegation uses the narrower of the delegation scope and the delegator's current grant, and execution checks it again. The requester cannot approve their own operation. The execution hold blocks a new attempt. Redaction still strips log fields outside the allowlist. `fetch_bounded` pins the address that already passed the network check and does not follow redirects. A model, planner, or agent role does not grant authority. Task recovery does not replay `possibly_sent` or an uncertain goal subtask. A remote server with no independent read stays inconclusive. Memory purge does not erase backups or WAL. The mock provider, in-process MCP fixture, reference inventory, and reference device are implemented. Live browser recording, duplex voice, video, A2A, and live OpenAI, Anthropic, Vault, and OIDC calls are not.
 
-The operator checklist in `docs/release/v1.0.md` is classified and remains open for external configuration, live drills, and owner approval. This pass did not publish a release, create a tag, or deploy.
+The operator checklist in `docs/release/v1.0.md` is classified and remains open for external configuration, live drills, and deployment/GA approval. The `v1.0.0rc6` tag and GitHub prerelease were published 2026-12-26; no deployment occurred.
 
 ## Implemented
 

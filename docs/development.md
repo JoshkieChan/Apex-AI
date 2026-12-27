@@ -7,12 +7,10 @@ Starting from nothing? Clone first — every command below runs inside the clone
 ```bash
 git clone https://github.com/JoshkieChan/Apex-AI.git
 cd Apex-AI
-# Until the operator publishes the v1.0.0rc6 tag, the same tree is the
-# release/rc6-hardening branch; this falls back to it automatically.
-git checkout v1.0.0rc6 2>/dev/null || git checkout release/rc6-hardening
+git checkout v1.0.0rc6
 ```
 
-Repository: https://github.com/JoshkieChan/Apex-AI · Release (once the operator publishes the tag; until then the `release/rc6-hardening` branch above is the same tree): https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6 · Tester guide: https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md
+Repository: https://github.com/JoshkieChan/Apex-AI · Published prerelease (2026-12-26): https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6 · Tester guide: https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md
 
 Budget about 5 minutes from clone to the authority checks on a cold machine (dependency downloads dominate; faster once cached). Port 8000 must be free — the demo/API binds `127.0.0.1:8000`, so stop anything already using it before you start, or startup will fail or, worse, you will talk to the wrong process.
 

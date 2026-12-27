@@ -6,14 +6,12 @@ A request becomes a typed intent, a plan limited to registered capabilities, an 
 
 ## Try it (about 5 minutes from a cold start)
 
-Prerequisites: Python 3.12 and [uv](https://docs.astral.sh/uv/); Node.js 22 with npm for the web UI, which runs in a second terminal while the demo keeps running in the first. Budget about 5 minutes from cloning to the authority checks on a cold machine — dependency downloads dominate; it is faster once cached. Port 8000 must be free: the demo API binds `127.0.0.1:8000` and refuses to reuse an already-running API (its configuration/bootstrap may differ), so stop anything already using it first. The `v1.0.0rc6` checkout pins the candidate tree once the operator publishes that tag; until then the same tree is the `release/rc6-hardening` branch.
+Prerequisites: Python 3.12 and [uv](https://docs.astral.sh/uv/); Node.js 22 with npm for the web UI, which runs in a second terminal while the demo keeps running in the first. Budget about 5 minutes from cloning to the authority checks on a cold machine — dependency downloads dominate; it is faster once cached. Port 8000 must be free: the demo API binds `127.0.0.1:8000` and refuses to reuse an already-running API (its configuration/bootstrap may differ), so stop anything already using it first. The published [`v1.0.0rc6` prerelease](https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6) (2026-12-26) pins the candidate tree.
 
 ```bash
 git clone https://github.com/JoshkieChan/Apex-AI.git
 cd Apex-AI
-# Until the operator publishes the v1.0.0rc6 tag, the same tree is the
-# release/rc6-hardening branch; this falls back to it automatically.
-git checkout v1.0.0rc6 2>/dev/null || git checkout release/rc6-hardening
+git checkout v1.0.0rc6
 uv sync
 uv run python scripts/apex_demo.py
 ```
@@ -37,7 +35,7 @@ use the web UI. Development and testing are Linux-based; Windows/macOS are not y
 (the GitHub App needs workflows permission to add that matrix), so platform
 reports are welcome.
 
-Full guides: [development](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/development.md) · [tester guide](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md) · [release candidate](https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6) (link live once the tag is published; until then the branch above)
+Full guides: [development](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/development.md) · [tester guide](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md) · [published rc6 prerelease](https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6)
 
 ## What the current tree does
 
@@ -61,7 +59,7 @@ The API and the worker share PostgreSQL, the registry, and the authority rules. 
 
 Version `1.0.0rc6`. Schema `0010_rc6_hardening`. Milestones M1 through M8 are in this tree. M5.2 is accepted for integration into `main` by [ADR 0013](docs/decisions/0013-execution-certainty-and-deployment-limits.md).
 
-This is a release candidate, not a production deployment and not a general-availability release. The supported runtime is one API process and one worker. The [operator checklist](docs/release/v1.0.md) is still open. Hardening notes for this candidate are in [implementation status](docs/status.md). Publishing a Git tag or GitHub release stays an explicit operator step; merging code does not do it.
+This is a release candidate, not a production deployment and not a general-availability release. The supported runtime is one API process and one worker. The [operator checklist](docs/release/v1.0.md) is still open. Hardening notes for this candidate are in [implementation status](docs/status.md). [v1.0.0rc6 is published as a GitHub prerelease](https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6) (2026-12-26). That does not make it GA or production-ready; the remaining checklist items stay open.
 
 ## Start here
 

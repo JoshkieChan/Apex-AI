@@ -15,7 +15,7 @@ Version `1.0.0rc6` (the M8 release-candidate line; M8 first shipped as `1.0.0rc1
 | M5.2 | Execution certainty and the local deployment scaffold. A call that may have been sent is not replayed. Accepted by [ADR 0013](decisions/0013-execution-certainty-and-deployment-limits.md). |
 | M6 | One interaction path for text, PNG, JPEG, WebP, WAV, and MPEG-1 Layer III. Tests use the mock provider. Live perception was not called. |
 | M7 | Governed connections for the MCP fixture, a reference inventory, and a reference device. Pairing and availability are restored separately. No connector management UI. |
-| M8 | Release candidate line starting at `1.0.0rc1` (current candidate `1.0.0rc6`) and schema `0010_rc6_hardening`, including the operator execution hold. Earlier candidates were tagged and released on GitHub; publishing each new tag/release stays an explicit operator step. No production deployment. |
+| M8 | Release candidate line starting at `1.0.0rc1` (current candidate `1.0.0rc6`) and schema `0010_rc6_hardening`, including the operator execution hold. `v1.0.0rc6` was tagged and published as a GitHub prerelease on 2026-12-26. No production deployment. |
 
 ## Not in these milestones
 
