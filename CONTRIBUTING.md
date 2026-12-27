@@ -1,8 +1,9 @@
 # Contributing
 
 Apex AI is a release-candidate project. The current candidate is
-`v1.0.0rc6`; see `docs/status.md` for what is implemented, what is a
-limitation, and what is not claimed.
+`v1.0.0rc6` (until that tag is published, the same tree is the
+`release/rc6-hardening` branch); see `docs/status.md` for what is
+implemented, what is a limitation, and what is not claimed.
 
 ## Setup
 

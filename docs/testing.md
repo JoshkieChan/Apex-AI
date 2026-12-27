@@ -17,13 +17,16 @@ Starting from nothing:
 
 ```bash
 git clone https://github.com/JoshkieChan/Apex-AI.git
-cd Apex-AI && git checkout v1.0.0rc6
 cd Apex-AI
+# Until the operator publishes the v1.0.0rc6 tag, the same tree is the
+# release/rc6-hardening branch; this falls back to it automatically.
+git checkout v1.0.0rc6 2>/dev/null || git checkout release/rc6-hardening
 uv sync
 uv run python scripts/apex_demo.py
 ```
 
-Repository: https://github.com/JoshkieChan/Apex-AI · Release:
+Repository: https://github.com/JoshkieChan/Apex-AI · Release (once the operator publishes the tag; until then use the
+`release/rc6-hardening` branch above):
 https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6 ·
 Development guide:
 https://github.com/JoshkieChan/Apex-AI/blob/main/docs/development.md
@@ -102,7 +105,7 @@ and at least 24 characters; if you set up manually, generate one with
 placeholder values are rejected.
 
 Prefer clicking to curling? Use the one canonical path: second terminal
-`cd web && npm ci && npm run dev`, open `http://127.0.0.1:5173`, enter the
+`cd web && npm ci && npm run dev`, open `http://127.0.0.1:5173` (Vite is pinned to that loopback host/port), enter the
 bootstrap value from your `.env` once in **1. Start here**, and click
 **Get local dev token**. Pasting `$USER` is advanced only. The UI holds that value in
 memory only for the tab session (never written to storage; **Forget

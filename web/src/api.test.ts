@@ -385,4 +385,15 @@ describe("rc6 canonical principal and guards", () => {
     expect(lines).toContain("team-archive");
     expect(lines).toContain("2026-12-27");
   });
+
+  it("names the approval requester by subject, not only by UUID", () => {
+    const lines = approvalDetailLines({
+      id: "a",
+      capability_id: "records.export",
+      status: "pending",
+      requested_by_principal_id: "00000000-0000-4000-8000-000000000001",
+      requested_by_subject: "dev-user",
+    }).join("\n");
+    expect(lines).toContain("Requested by: dev-user");
+  });
 });

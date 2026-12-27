@@ -6,11 +6,13 @@ Starting from nothing? Clone first — every command below runs inside the clone
 
 ```bash
 git clone https://github.com/JoshkieChan/Apex-AI.git
-cd Apex-AI && git checkout v1.0.0rc6
 cd Apex-AI
+# Until the operator publishes the v1.0.0rc6 tag, the same tree is the
+# release/rc6-hardening branch; this falls back to it automatically.
+git checkout v1.0.0rc6 2>/dev/null || git checkout release/rc6-hardening
 ```
 
-Repository: https://github.com/JoshkieChan/Apex-AI · Release: https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6 · Tester guide: https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md
+Repository: https://github.com/JoshkieChan/Apex-AI · Release (once the operator publishes the tag; until then the `release/rc6-hardening` branch above is the same tree): https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6 · Tester guide: https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md
 
 Budget about 5 minutes from clone to the authority checks on a cold machine (dependency downloads dominate; faster once cached). Port 8000 must be free — the demo/API binds `127.0.0.1:8000`, so stop anything already using it before you start, or startup will fail or, worse, you will talk to the wrong process.
 
@@ -48,14 +50,16 @@ It creates a loopback-only `.env` and development keys if they do not exist
 (it never overwrites yours), migrates the SQLite database, starts the API on
 `http://127.0.0.1:8000` (port 8000 must be free), starts the API and prints the one canonical next step: start the web UI,
 enter the bootstrap value from `.env` once, then run the authority checks.
-A printed `dev-user` token is included for advanced curl use only. There is no account
-and no provided token: your own local API mints it, it expires in 1 hour,
+No token is printed (the demo only verifies local issuance works), so a
+screenshot of the demo output contains no credential. For advanced curl
+use, mint a token yourself with the bootstrap value as shown below.
+There is no account and no provided token: your own local API mints it, it expires in 1 hour,
 and development auth must never be exposed beyond loopback. The demo
 generates a strong bootstrap value into `.env` and never prints it; you will
 need that value again in the web UI. If you mint through the UI helper it is
 held in memory only for the tab session (never written to storage; **Forget
 bootstrap** clears it), so the approver and denial checks mint without
-re-entry. If you paste the demo token instead, forget the value, or reload
+re-entry. If you paste a token instead, forget the value, or reload
 the tab, re-enter it from the `APEX_DEV_TOKEN_BOOTSTRAP=` line in `.env` for
 those checks. Press Ctrl-C to stop. The manual steps below do the same thing
 piece by piece.
@@ -140,7 +144,7 @@ seeded principals are listed under Configuration below.
 **Web UI — the canonical path.** In a second terminal, from `web/`, run
 `npm ci` (the lockfile-exact install; use it instead of `npm install` so you
 test what this tree pins), then `npm run dev`, and open
-`http://127.0.0.1:5173` (or the printed URL). In **1. Start here**, enter the
+`http://127.0.0.1:5173` (Vite is pinned to that loopback host/port). In **1. Start here**, enter the
 bootstrap value from your `.env` once, keep `dev-user` selected, and click
 **Get local dev token**; it mints and loads the token for you. Pasting a
 token is advanced only, under the chat section's collapsed field. (the bootstrap value is then held in memory only for the tab session,

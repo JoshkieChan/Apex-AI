@@ -11,12 +11,14 @@ Prerequisites: Python 3.12 and [uv](https://docs.astral.sh/uv/); Node.js 22 with
 ```bash
 git clone https://github.com/JoshkieChan/Apex-AI.git
 cd Apex-AI
-git checkout v1.0.0rc6
+# Until the operator publishes the v1.0.0rc6 tag, the same tree is the
+# release/rc6-hardening branch; this falls back to it automatically.
+git checkout v1.0.0rc6 2>/dev/null || git checkout release/rc6-hardening
 uv sync
 uv run python scripts/apex_demo.py
 ```
 
-The demo prepares a loopback-only SQLite setup (generating a strong local bootstrap value for you — it is never printed), starts the API and prints the one canonical next step. There is no account and no provided token; your machine mints it, loopback only, and it expires in 1 hour. In a second terminal:
+The demo prepares a loopback-only SQLite setup (generating a strong local bootstrap value for you — it is never printed), starts the API and prints the one canonical next step; no token is printed, so that output is safe to screenshot. There is no account and no provided token; your machine mints it, loopback only, and it expires in 1 hour. In a second terminal:
 
 ```bash
 cd web && npm ci && npm run dev
@@ -35,7 +37,7 @@ use the web UI. Development and testing are Linux-based; Windows/macOS are not y
 (the GitHub App needs workflows permission to add that matrix), so platform
 reports are welcome.
 
-Full guides: [development](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/development.md) · [tester guide](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md) · [release candidate](https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6)
+Full guides: [development](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/development.md) · [tester guide](https://github.com/JoshkieChan/Apex-AI/blob/main/docs/testing.md) · [release candidate](https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6) (link live once the tag is published; until then the branch above)
 
 ## What the current tree does
 
@@ -66,7 +68,7 @@ This is a release candidate, not a production deployment and not a general-avail
 | Need | Document |
 | --- | --- |
 | Find a document | [Documentation index](docs/README.md) |
-| See it work | The clone + demo commands above (about 5 minutes cold). Then run the UI's authority checks: allowed+verified, denial, approval, delegation. |
+| See it work | The clone + demo commands above (about 5 minutes cold). Then run the UI's authority checks: allowed+verified, denial, approval, MCP fixture, delegation. |
 | Run it locally | [Development guide](docs/development.md) |
 | Evaluate the release candidate | [Tester guide](docs/testing.md) |
 | See milestone scope | [Milestones](docs/milestones.md) |

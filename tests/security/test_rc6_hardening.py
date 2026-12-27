@@ -411,3 +411,79 @@ def test_issue_template_frontmatter_is_valid_yaml() -> None:
         parsed[key.strip()] = value
     assert parsed["title"] == "[rc6] "
     assert "rc6" in parsed["about"]
+
+
+def test_concurrent_pairing_exactly_one_wins(settings: Settings, tmp_path: Path) -> None:
+    """Codex PR #10: concurrent pairing must consume the code exactly once."""
+    import threading
+
+    from sqlalchemy.exc import OperationalError
+
+    from apex.api.app import create_app
+    from apex.connectors.service import ConnectionService
+    from apex.persistence.models import Base
+    from apex.persistence.session import create_db_engine, create_session_factory
+
+    engine = create_db_engine(f"sqlite+pysqlite:///{tmp_path / 'race.db'}")
+    Base.metadata.create_all(engine)
+    client = TestClient(create_app(settings=settings, engine=engine))
+    client.__enter__()
+
+    created = client.post(
+        "/v1/connections",
+        headers=auth("dev-registrar"),
+        json={
+            "connection_key": "race-device",
+            "display_name": "Race device",
+            "kind": "device",
+            "endpoint": "apex-device://reference",
+        },
+    )
+    assert created.status_code == 200, created.text
+    device_id = created.json()["device_id"]
+    code = created.json()["pairing_code"]
+    factory = create_session_factory(engine)  # type: ignore[arg-type]
+    barrier = threading.Barrier(4)
+    outcomes: list[str] = []
+    lock = threading.Lock()
+
+    def attempt() -> None:
+        db = factory()
+        try:
+            service = ConnectionService(db, client.app.state.registry, client.app.state.settings)
+            owner = _principal(db, "dev-registrar")
+            barrier.wait(timeout=10)
+            try:
+                service.pair(
+                    actor_id=owner.id,
+                    device_id=device_id,
+                    pairing_code=code,
+                    now=datetime.now(UTC),
+                )
+                db.commit()
+                outcome = "paired"
+            except DomainError as error:
+                db.rollback()
+                outcome = error.code
+            except OperationalError:
+                db.rollback()
+                outcome = "locked"
+            with lock:
+                outcomes.append(outcome)
+        finally:
+            db.close()
+
+    threads = [threading.Thread(target=attempt) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert outcomes.count("paired") == 1, outcomes
+    assert all(o in {"pairing_rejected", "locked"} for o in outcomes if o != "paired")
+    # Code cannot be reused after the race.
+    reuse = client.post(
+        f"/v1/devices/{device_id}/pair",
+        headers=auth("dev-registrar"),
+        json={"pairing_code": code},
+    )
+    assert reuse.status_code == 403, reuse.text

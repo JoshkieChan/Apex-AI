@@ -54,7 +54,7 @@ wheels = [
 
 [[package]]
 name = "apex-ai"
-version = "1.0.0rc5"
+version = "1.0.0rc6"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },

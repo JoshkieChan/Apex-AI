@@ -279,6 +279,9 @@ class ApprovalView(ModelConfig):
     canonical_payload: dict[str, Any]
     canonical_bindings: dict[str, Any]
     requested_by_principal_id: str
+    # Human-readable subject (e.g. dev-user) for review UIs; the id above
+    # stays the authoritative identifier. None if the principal is gone.
+    requested_by_subject: str | None = None
     decided_by_principal_id: str | None
     reason: str | None
     expires_at: datetime

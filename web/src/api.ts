@@ -287,6 +287,7 @@ export interface TaskApproval {
   canonical_payload?: Record<string, unknown>;
   canonical_bindings?: Record<string, unknown>;
   requested_by_principal_id?: string;
+  requested_by_subject?: string | null;
   expires_at?: string;
 }
 
@@ -529,9 +530,14 @@ export function approvalDetailLines(approval: TaskApproval): string[] {
     `Approval for ${approval.capability_id} (${approval.status})`,
     approval.operation_hash ? `Operation hash: ${approval.operation_hash}` : "",
     approval.expires_at ? `Expires: ${approval.expires_at}` : "",
-    approval.requested_by_principal_id
-      ? `Requested by principal id: ${approval.requested_by_principal_id}`
-      : "",
+    approval.requested_by_subject
+      ? `Requested by: ${approval.requested_by_subject}` +
+        (approval.requested_by_principal_id
+          ? ` (principal id ${approval.requested_by_principal_id})`
+          : "")
+      : approval.requested_by_principal_id
+        ? `Requested by principal id: ${approval.requested_by_principal_id}`
+        : "",
     approval.canonical_payload
       ? `Payload: ${JSON.stringify(approval.canonical_payload)}`
       : "",
