@@ -18,15 +18,12 @@ Starting from nothing:
 ```bash
 git clone https://github.com/JoshkieChan/Apex-AI.git
 cd Apex-AI
-# Until the operator publishes the v1.0.0rc6 tag, the same tree is the
-# release/rc6-hardening branch; this falls back to it automatically.
-git checkout v1.0.0rc6 2>/dev/null || git checkout release/rc6-hardening
+git checkout v1.0.0rc6
 uv sync
 uv run python scripts/apex_demo.py
 ```
 
-Repository: https://github.com/JoshkieChan/Apex-AI · Release (once the operator publishes the tag; until then use the
-`release/rc6-hardening` branch above):
+Repository: https://github.com/JoshkieChan/Apex-AI · Published prerelease (2026-12-26):
 https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6 ·
 Development guide:
 https://github.com/JoshkieChan/Apex-AI/blob/main/docs/development.md

@@ -2,6 +2,8 @@
 
 ## 1.0.0rc6
 
+Published as a GitHub prerelease 2026-12-26: https://github.com/JoshkieChan/Apex-AI/releases/tag/v1.0.0rc6
+
 Audit-hardening candidate (schema `0010_rc6_hardening`). Interaction
 attempt/lease fencing; secret-reference allowlist (breaking:
 `env:MCP_TOKEN`/`vault:mcp` style references are rejected — use
